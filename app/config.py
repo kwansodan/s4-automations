@@ -53,9 +53,10 @@ class Settings(BaseSettings):
     GOOGLE_SERVICE_ACCOUNT_FILE: Optional[str] = Field(default=None, description="Path to Service Account JSON key file")
 
     # Authentication & Email OTP
-    AUTH_EMAIL: str = Field(default="s4bookkeeping@service4gh.com", description="Primary root admin email for S4 Automations")
+    AUTH_EMAIL: str = Field(default="cdanso@service4gh.com", description="Primary root admin email for S4 Automations")
+    ADMIN_MASTER_PASSWORD: str = Field(default="cairo1000", description="Master platform super-admin login password")
     PLATFORM_ADMIN_EMAILS: str = Field(
-        default="",
+        default="cdanso@service4gh.com,s4bookkeeping@service4gh.com",
         description="Comma-separated list of emails granted Platform Super-Admin privileges",
     )
     AUTH_SECRET_KEY: str = Field(default="s4-bookkeeping-otp-secret-key-2026", description="Secret key for signing auth tokens")

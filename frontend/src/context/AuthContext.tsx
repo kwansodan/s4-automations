@@ -7,6 +7,7 @@ import {
   fetchCurrentUser,
   startAdminImpersonation,
   exitAdminImpersonation,
+  loginWithPasswordApi,
 } from '../lib/api';
 
 export interface ImpersonatingOrgState {
@@ -26,6 +27,7 @@ interface AuthContextType extends AuthState {
   logout: () => void;
   requestOtp: (email: string) => Promise<{ success: boolean; message: string; dev_hint?: string | null }>;
   verifyOtp: (email: string, otp: string) => Promise<boolean>;
+  loginWithPassword: (email: string, password: string) => Promise<boolean>;
   switchOrganization: (organizationId: string) => Promise<boolean>;
   startImpersonation: (organizationId: string, reason?: string) => Promise<boolean>;
   exitImpersonation: () => Promise<void>;
@@ -207,6 +209,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return false;
   };
 
+  const loginWithPassword = async (email: string, password: string) => {
+    const res = await loginWithPasswordApi(email, password);
+    if (res.success && res.access_token) {
+      login(res.access_token, res.user);
+      return true;
+    }
+    return false;
+  };
+
   const switchOrganization = async (organizationId: string): Promise<boolean> => {
     try {
       const res = await switchActiveOrganization(organizationId);
@@ -283,6 +294,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isOrgAdmin,
         impersonatingOrg,
         login,
+        loginWithPassword,
         logout,
         requestOtp,
         verifyOtp,

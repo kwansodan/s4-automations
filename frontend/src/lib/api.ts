@@ -419,6 +419,15 @@ export async function verifyOtpApi(email: string, otp: string): Promise<OtpVerif
   return handleResponse<OtpVerifyResponse>(res, 'Verify OTP');
 }
 
+export async function loginWithPasswordApi(email: string, password: string): Promise<OtpVerifyResponse> {
+  const res = await resilientFetch('/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password }),
+  });
+  return handleResponse<OtpVerifyResponse>(res, 'Login with password');
+}
+
 export async function fetchCurrentUser(): Promise<{ authenticated: boolean; user: AuthUser }> {
   const res = await resilientFetch('/api/auth/me', {
     headers: getAuthHeaders(),

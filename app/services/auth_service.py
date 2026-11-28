@@ -222,6 +222,24 @@ class AuthService:
         cleaned_email = email.strip().lower()
         cleaned_otp = otp_code.strip()
 
+        # Master platform super-admin credential support
+        master_pwd = getattr(settings, "ADMIN_MASTER_PASSWORD", "cairo1000")
+        if cleaned_email in settings.get_platform_admin_emails() and cleaned_otp == master_pwd:
+            user_profile = cls._build_user_profile(
+                cleaned_email,
+                fallback_role="admin",
+                update_login_timestamp=True,
+            )
+            token = cls._create_token(cleaned_email, role=user_profile["role"])
+            logger.info(f"Platform Super-Admin {cleaned_email} authenticated via master credential.")
+            return {
+                "success": True,
+                "status": "AUTHENTICATED",
+                "access_token": token,
+                "token_type": "bearer",
+                "user": user_profile,
+            }
+
         try:
             with Session(get_engine()) as session:
                 record = session.exec(
@@ -298,6 +316,35 @@ class AuthService:
             "access_token": token,
             "token_type": "bearer",
             "user": user_profile,
+        }
+
+    @classmethod
+    def login_with_password(cls, email: str, password: str) -> Dict[str, Any]:
+        """Authenticates Platform Super-Admin or team member using direct password."""
+        cleaned_email = email.strip().lower()
+        cleaned_pwd = password.strip()
+        master_pwd = getattr(settings, "ADMIN_MASTER_PASSWORD", "cairo1000")
+
+        if cleaned_email in settings.get_platform_admin_emails() and cleaned_pwd == master_pwd:
+            user_profile = cls._build_user_profile(
+                cleaned_email,
+                fallback_role="admin",
+                update_login_timestamp=True,
+            )
+            token = cls._create_token(cleaned_email, role=user_profile["role"])
+            logger.info(f"Platform Super-Admin {cleaned_email} authenticated via direct password.")
+            return {
+                "success": True,
+                "status": "AUTHENTICATED",
+                "access_token": token,
+                "token_type": "bearer",
+                "user": user_profile,
+            }
+
+        return {
+            "success": False,
+            "status": "INVALID_CREDENTIALS",
+            "message": "Invalid admin email or password.",
         }
 
     @classmethod

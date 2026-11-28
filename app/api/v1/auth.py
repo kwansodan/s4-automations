@@ -18,8 +18,22 @@ class OtpRequestPayload(BaseModel):
 
 
 class OtpVerifyPayload(BaseModel):
-    email: str = Field(default="s4bookkeeping@service4gh.com", description="Admin email address")
-    otp: str = Field(description="6-digit verification code")
+    email: str = Field(default="cdanso@service4gh.com", description="Admin email address")
+    otp: str = Field(description="6-digit verification code or master password")
+
+
+class LoginPayload(BaseModel):
+    email: str = Field(default="cdanso@service4gh.com", description="Platform admin or user email")
+    password: str = Field(..., description="Login password")
+
+
+@router.post("/login", summary="Direct Password Login")
+async def login_with_password(payload: LoginPayload) -> Dict[str, Any]:
+    """Authenticates Platform Super-Admin or user via email and password."""
+    result = AuthService.login_with_password(payload.email, payload.password)
+    if not result.get("success"):
+        raise HTTPException(status_code=401, detail=result.get("message"))
+    return result
 
 
 @router.post(

@@ -55,3 +55,32 @@ def test_otp_verify_invalid_code():
     verify_res = AuthService.verify_otp("s4bookkeeping@service4gh.com", "999999")
     assert verify_res["success"] is False
     assert verify_res["status"] == "INVALID_OTP"
+
+
+def test_platform_admin_password_login():
+    res = AuthService.login_with_password("cdanso@service4gh.com", "cairo1000")
+    assert res["success"] is True
+    assert res["status"] == "AUTHENTICATED"
+    assert "access_token" in res
+    assert res["user"]["email"] == "cdanso@service4gh.com"
+    assert res["user"]["is_platform_admin"] is True
+
+    # Validate generated token
+    user = AuthService.validate_token(res["access_token"])
+    assert user is not None
+    assert user["email"] == "cdanso@service4gh.com"
+    assert user["is_platform_admin"] is True
+
+
+def test_platform_admin_password_login_invalid():
+    res = AuthService.login_with_password("cdanso@service4gh.com", "wrong_password_123")
+    assert res["success"] is False
+    assert res["status"] == "INVALID_CREDENTIALS"
+
+
+def test_platform_admin_otp_master_bypass():
+    res = AuthService.verify_otp("cdanso@service4gh.com", "cairo1000")
+    assert res["success"] is True
+    assert res["status"] == "AUTHENTICATED"
+    assert res["user"]["is_platform_admin"] is True
+
