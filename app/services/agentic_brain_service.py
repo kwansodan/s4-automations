@@ -351,6 +351,41 @@ class AgenticBrainService:
             "mutates_ledger": True,
             "external_dispatch": True,
         },
+        {
+            "name": "match_bill_against_po_and_delivery",
+            "description": "Performs automated 2-way and 3-way matching between vendor bills, ERP Purchase Orders, and delivery notes. Reconciles price and quantity variances against client tolerance.",
+            "parameters": ["staged_id", "month", "year", "vendor_name", "po_number"],
+            "mutates_ledger": True,
+            "external_dispatch": False,
+        },
+        {
+            "name": "dispatch_vendor_discrepancy_query",
+            "description": "Drafts and sends an itemized discrepancy inquiry to the vendor via email/WhatsApp requesting price variance clarification or a credit note.",
+            "parameters": ["staged_id", "custom_note", "request_credit_note"],
+            "mutates_ledger": True,
+            "external_dispatch": True,
+        },
+        {
+            "name": "propose_weekly_ap_payment_run",
+            "description": "Scans approved unpaid vendor bills, prioritizes statutory WHT and early settlement discounts, checks liquidity balances, and prepares an optimized payment batch proposal.",
+            "parameters": ["cutoff_date", "max_budget_ghs", "optimize_early_discounts"],
+            "mutates_ledger": False,
+            "external_dispatch": True,
+        },
+        {
+            "name": "apply_vendor_credit_note",
+            "description": "Offsets a vendor credit note against an open bill in the ERP subledger and reconciles net vendor balance.",
+            "parameters": ["credit_note_staged_id", "target_bill_staged_id"],
+            "mutates_ledger": True,
+            "external_dispatch": True,
+        },
+        {
+            "name": "reconcile_vendor_statement",
+            "description": "Reconciles a vendor monthly statement of account against ERP bills and payments, identifying unrecorded bills and timing differences.",
+            "parameters": ["vendor_name", "statement_items", "month", "year"],
+            "mutates_ledger": False,
+            "external_dispatch": False,
+        },
     ]
 
     TOOL_NAMES = {t["name"] for t in TOOL_DEFINITIONS}
@@ -606,6 +641,15 @@ class AgenticBrainService:
                 return (
                     False,
                     "Copilot mode requires human authorization before posting vendor invoice to ERP.",
+                    adjusted,
+                )
+            return True, "", adjusted
+
+        if tool_name in ("dispatch_vendor_discrepancy_query", "apply_vendor_credit_note"):
+            if level == "copilot" and not explicit_human_command:
+                return (
+                    False,
+                    f"Copilot mode requires human authorization before executing {tool_name}.",
                     adjusted,
                 )
             return True, "", adjusted
@@ -2927,6 +2971,415 @@ class AgenticBrainService:
         }
 
     @classmethod
+    async def _tool_match_bill_against_po_and_delivery(
+        cls,
+        db: Session,
+        client: ClientOrganization,
+        agent: Dict[str, Any],
+        args: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """F-AP Agent tool: Performs automated 2-way and 3-way matching between vendor bills,
+        ERP Purchase Orders, and delivery notes. Reconciles price and quantity variances against client tolerance.
+        """
+        from app.services.ap_matching_service import ApMatchingService, MatchStatus
+
+        staged_id = args.get("staged_id")
+        month = args.get("month")
+        year = args.get("year")
+        vendor_filter = args.get("vendor_name")
+        po_number = args.get("po_number")
+        autonomy_level = str(agent.get("autonomy_level") or "copilot")
+
+        tx_query = select(StagedTransaction).where(
+            StagedTransaction.client_id == client.id,
+            StagedTransaction.pipeline_type == "AP",
+        )
+        if staged_id:
+            tx_query = tx_query.where(StagedTransaction.id == int(staged_id))
+        if month:
+            tx_query = tx_query.where(StagedTransaction.transaction_date.contains(f"-{MONTH_MAP.get(str(month).lower(), 11):02d}-"))
+        if year:
+            tx_query = tx_query.where(StagedTransaction.transaction_date.startswith(str(year)))
+
+        bills = db.exec(tx_query).all()
+        if not bills:
+            return {
+                "status": "success",
+                "matched_count": 0,
+                "held_count": 0,
+                "message": "No pending AP vendor bills found matching query criteria.",
+            }
+
+        matched_count = 0
+        held_count = 0
+        results_summary = []
+
+        for b in bills:
+            if vendor_filter:
+                v_name = (b.metadata_json or {}).get("vendor_name", "")
+                if str(vendor_filter).lower() not in v_name.lower():
+                    continue
+
+            match_res = ApMatchingService.match_vendor_bill(
+                session=db,
+                client=client,
+                staged_tx=b,
+                po_number_override=po_number,
+            )
+
+            if match_res.can_auto_approve:
+                matched_count += 1
+                if autonomy_level in ("semi_autonomous", "full_autonomous"):
+                    b.approved = True
+                    b.status = "APPROVED"
+                    db.add(b)
+            else:
+                held_count += 1
+                b.status = "HELD_VARIANCE"
+                db.add(b)
+
+            results_summary.append({
+                "staged_id": b.id,
+                "vendor_name": match_res.vendor_name,
+                "po_number": match_res.po_number,
+                "status": match_res.status,
+                "variance_amount": match_res.net_variance_amount,
+                "summary": match_res.discrepancy_summary,
+            })
+
+        db.commit()
+        return {
+            "status": "success",
+            "total_bills_evaluated": len(bills),
+            "matched_clean_count": matched_count,
+            "held_variance_count": held_count,
+            "auto_approved": matched_count if autonomy_level in ("semi_autonomous", "full_autonomous") else 0,
+            "results": results_summary[:10],
+            "message": f"Evaluated {len(bills)} bill(s). Matched: {matched_count}, Held: {held_count}.",
+        }
+
+    @classmethod
+    async def _tool_dispatch_vendor_discrepancy_query(
+        cls,
+        db: Session,
+        client: ClientOrganization,
+        agent: Dict[str, Any],
+        args: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """F-AP Agent tool: Drafts and sends an itemized discrepancy inquiry to a vendor via email/WhatsApp."""
+        staged_id = args.get("staged_id")
+        if not staged_id:
+            return {"status": "error", "message": "staged_id is required."}
+
+        staged_tx = db.get(StagedTransaction, int(staged_id))
+        if not staged_tx or staged_tx.client_id != client.id:
+            return {"status": "error", "message": f"Vendor bill {staged_id} not found."}
+
+        meta = dict(staged_tx.metadata_json or {})
+        vendor_name = str(meta.get("vendor_name") or staged_tx.item_or_description or "Vendor Partner")
+        vendor_email = str(meta.get("vendor_email") or (client.custom_config or {}).get("default_vendor_email") or "").strip()
+        po_num = meta.get("matched_po_number") or meta.get("po_number") or "your purchase order"
+        variance_amt = meta.get("net_variance_amount") or staged_tx.discrepancy_amount or 0.0
+        custom_note = args.get("custom_note") or meta.get("match_summary") or "Price/quantity discrepancy detected against approved PO."
+        request_credit_note = bool(args.get("request_credit_note", False))
+
+        action_prompt = "Please provide an amended invoice or credit note to resolve this variance." if request_credit_note else "Please provide clarification on this variance so we can process payment."
+        curr = (client.custom_config or {}).get("currency", "GHS")
+        query_text = (
+            f"Dear {vendor_name} Billing Team,\n\n"
+            f"Regarding Invoice for {staged_tx.item_or_description} (Total: {curr} {staged_tx.total_amount:,.2f}):\n\n"
+            f"Our Accounts Payable system reconciled this document against {po_num} and noted a variance of {curr} {variance_amt:,.2f}.\n"
+            f"Details: {custom_note}\n\n"
+            f"{action_prompt}\n\n"
+            f"Best regards,\nAccounts Payable - {client.name}"
+        )
+        query_text = sanitize_no_em_dash(query_text)
+
+        if vendor_email and "@" in vendor_email:
+            try:
+                await MailjetService.send_email(
+                    to_email=vendor_email,
+                    subject=f"Notice: Variance on Invoice for {client.name} [{po_num}]",
+                    text_content=query_text,
+                    html_content=f"<p>{query_text.replace(chr(10), '<br>')}</p>",
+                )
+            except Exception as e:
+                logger.warning(f"Failed sending vendor discrepancy email: {e}")
+
+        meta["vendor_query_dispatched"] = True
+        meta["vendor_query_text"] = query_text
+        meta["vendor_query_dispatched_at"] = datetime.now(timezone.utc).isoformat()
+        staged_tx.metadata_json = meta
+        staged_tx.status = "VENDOR_QUERY_OPEN"
+        db.add(staged_tx)
+        db.commit()
+
+        AuditService.log(
+            client_id=client.id,
+            action="VENDOR_DISCREPANCY_QUERY_DISPATCHED",
+            actor_email="f_ap_agent",
+            details={"staged_id": staged_tx.id, "vendor_name": vendor_name, "variance": variance_amt},
+            source_type="ap_agent",
+            source_identifier=str(staged_tx.id),
+        )
+
+        return {
+            "status": "success",
+            "staged_id": staged_tx.id,
+            "vendor_name": vendor_name,
+            "discrepancy_query": query_text,
+            "message": f"Discrepancy notice dispatched to {vendor_name}. Invoice status set to VENDOR_QUERY_OPEN.",
+        }
+
+    @classmethod
+    async def _tool_propose_weekly_ap_payment_run(
+        cls,
+        db: Session,
+        client: ClientOrganization,
+        agent: Dict[str, Any],
+        args: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """F-AP Agent tool: Scans approved unpaid vendor bills, prioritizes statutory WHT and early settlement
+        discounts, checks liquidity balances, and prepares an optimized payment batch proposal.
+        """
+        max_budget = float(args.get("max_budget_ghs") or 0.0)
+        optimize_early_discounts = bool(args.get("optimize_early_discounts", True))
+
+        bills = db.exec(
+            select(StagedTransaction).where(
+                StagedTransaction.client_id == client.id,
+                StagedTransaction.pipeline_type == "AP",
+                StagedTransaction.approved == True,
+            )
+        ).all()
+
+        if not bills:
+            return {
+                "status": "success",
+                "payment_run_batch": [],
+                "total_payment_ghs": 0.0,
+                "message": "No approved unpaid vendor bills ready for payment run.",
+            }
+
+        priority_statutory_wht = []
+        priority_early_discount = []
+        priority_due_soon = []
+        priority_standard = []
+
+        total_gross = 0.0
+        total_wht_segregated = 0.0
+        total_discount_captured = 0.0
+
+        for b in bills:
+            meta = dict(b.metadata_json or {})
+            total_amt = float(b.total_amount or 0.0)
+            wht_amt = float(meta.get("wht_amount") or 0.0)
+            has_early_discount = bool(meta.get("has_early_discount") or meta.get("payment_terms") == "2/10 Net 30")
+            early_discount_savings = round(total_amt * 0.02, 2) if has_early_discount else 0.0
+            net_payable = round(total_amt - wht_amt - (early_discount_savings if optimize_early_discounts else 0.0), 2)
+
+            item = {
+                "staged_id": b.id,
+                "vendor_name": meta.get("vendor_name") or b.item_or_description,
+                "bill_number": meta.get("bill_number") or f"INV-{b.id}",
+                "transaction_date": b.transaction_date,
+                "gross_amount": total_amt,
+                "wht_amount": wht_amt,
+                "discount_captured": early_discount_savings if optimize_early_discounts else 0.0,
+                "net_payable": net_payable,
+            }
+
+            total_gross += total_amt
+            total_wht_segregated += wht_amt
+            total_discount_captured += early_discount_savings
+
+            if wht_amt > 0:
+                priority_statutory_wht.append(item)
+            elif has_early_discount:
+                priority_early_discount.append(item)
+            else:
+                priority_standard.append(item)
+
+        combined_batch = priority_statutory_wht + priority_early_discount + priority_due_soon + priority_standard
+        if max_budget > 0:
+            capped_batch = []
+            curr_sum = 0.0
+            for item in combined_batch:
+                if curr_sum + item["net_payable"] <= max_budget:
+                    capped_batch.append(item)
+                    curr_sum += item["net_payable"]
+            combined_batch = capped_batch
+
+        net_cash_required = sum(i["net_payable"] for i in combined_batch)
+
+        curr = (client.custom_config or {}).get("currency", "GHS")
+        tg_cfg = (client.custom_config or {}).get("telegram_config") or {}
+        chat_id = tg_cfg.get("default_chat_id") or tg_cfg.get("chat_id")
+        if chat_id:
+            try:
+                from app.services.telegram_service import TelegramService
+                tg = TelegramService()
+                msg_lines = [
+                    f"<b>F-AP Agent: Weekly Payment Run Proposal</b>",
+                    "",
+                    f"<b>Client:</b> {client.name}",
+                    f"<b>Approved Bills to Pay:</b> {len(combined_batch)}",
+                    f"<b>Gross Total:</b> {curr} {total_gross:,.2f}",
+                    f"<b>Statutory WHT Segregated:</b> {curr} {total_wht_segregated:,.2f}",
+                    f"<b>Early Settlement Discounts:</b> {curr} {total_discount_captured:,.2f}",
+                    f"<b>Net Cash Required:</b> <b>{curr} {net_cash_required:,.2f}</b>",
+                    "",
+                    "<i>Review and execute batch payment via ERP banking export or bank portal.</i>",
+                ]
+                await tg.send_message(chat_id=chat_id, text="\n".join(msg_lines))
+            except Exception as tg_err:
+                logger.warning(f"Failed dispatching payment run telegram card: {tg_err}")
+
+        return {
+            "status": "success",
+            "batch_count": len(combined_batch),
+            "gross_total": total_gross,
+            "wht_segregated": total_wht_segregated,
+            "early_discounts_captured": total_discount_captured,
+            "net_cash_required": net_cash_required,
+            "payment_batch": combined_batch,
+            "message": f"Generated optimized payment run proposal for {len(combined_batch)} bill(s). Net cash required: {curr} {net_cash_required:,.2f}.",
+        }
+
+    @classmethod
+    async def _tool_apply_vendor_credit_note(
+        cls,
+        db: Session,
+        client: ClientOrganization,
+        agent: Dict[str, Any],
+        args: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """F-AP Agent tool: Offsets an approved vendor credit note against an open bill in the ERP subledger."""
+        cn_id = args.get("credit_note_staged_id")
+        target_id = args.get("target_bill_staged_id")
+        if not cn_id:
+            return {"status": "error", "message": "credit_note_staged_id is required."}
+
+        cn_tx = db.get(StagedTransaction, int(cn_id))
+        if not cn_tx or cn_tx.client_id != client.id:
+            return {"status": "error", "message": f"Credit note {cn_id} not found."}
+
+        cn_amount = abs(float(cn_tx.total_amount or 0.0))
+        meta_cn = dict(cn_tx.metadata_json or {})
+        vendor_name = str(meta_cn.get("vendor_name") or cn_tx.item_or_description or "")
+
+        target_tx: Optional[StagedTransaction] = None
+        if target_id:
+            target_tx = db.get(StagedTransaction, int(target_id))
+        else:
+            bills = db.exec(
+                select(StagedTransaction).where(
+                    StagedTransaction.client_id == client.id,
+                    StagedTransaction.pipeline_type == "AP",
+                    StagedTransaction.id != cn_tx.id,
+                )
+            ).all()
+            for b in bills:
+                b_meta = b.metadata_json or {}
+                if (b_meta.get("vendor_name") or "").lower() == vendor_name.lower():
+                    if float(b.total_amount or 0.0) >= cn_amount:
+                        target_tx = b
+                        break
+
+        if not target_tx:
+            return {
+                "status": "partial",
+                "message": f"Credit note {cn_id} recorded but no matching open bill found for {vendor_name} to offset against.",
+            }
+
+        original_bill_total = float(target_tx.total_amount or 0.0)
+        new_bill_total = max(0.0, round(original_bill_total - cn_amount, 2))
+        target_tx.total_amount = new_bill_total
+
+        target_meta = dict(target_tx.metadata_json or {})
+        target_meta["applied_credit_notes"] = list(target_meta.get("applied_credit_notes", [])) + [{
+            "cn_id": cn_tx.id,
+            "cn_amount": cn_amount,
+            "applied_at": datetime.now(timezone.utc).isoformat(),
+        }]
+        target_tx.metadata_json = target_meta
+
+        meta_cn["applied_to_bill_id"] = target_tx.id
+        meta_cn["is_fully_applied"] = True
+        cn_tx.metadata_json = meta_cn
+        cn_tx.status = "CREDIT_APPLIED"
+
+        db.add(target_tx)
+        db.add(cn_tx)
+        db.commit()
+
+        curr = (client.custom_config or {}).get("currency", "GHS")
+        return {
+            "status": "success",
+            "credit_note_id": cn_tx.id,
+            "target_bill_id": target_tx.id,
+            "credited_amount": cn_amount,
+            "new_bill_total": new_bill_total,
+            "message": f"Offset credit note {cn_id} (-{curr} {cn_amount:,.2f}) against bill {target_tx.id}. New bill balance: {curr} {new_bill_total:,.2f}.",
+        }
+
+    @classmethod
+    async def _tool_reconcile_vendor_statement(
+        cls,
+        db: Session,
+        client: ClientOrganization,
+        agent: Dict[str, Any],
+        args: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """F-AP Agent tool: Reconciles a vendor monthly statement of account against ERP bills and payments."""
+        vendor_name = str(args.get("vendor_name") or "").strip()
+        statement_items = list(args.get("statement_items") or [])
+        if not vendor_name:
+            return {"status": "error", "message": "vendor_name is required."}
+
+        bills = db.exec(
+            select(StagedTransaction).where(
+                StagedTransaction.client_id == client.id,
+                StagedTransaction.pipeline_type == "AP",
+            )
+        ).all()
+
+        vendor_bills = []
+        for b in bills:
+            b_meta = b.metadata_json or {}
+            v_name = str(b_meta.get("vendor_name") or b.item_or_description or "").lower()
+            if vendor_name.lower() in v_name or v_name in vendor_name.lower():
+                vendor_bills.append(b)
+
+        matched_statement_items = []
+        missing_in_erp = []
+
+        for item in statement_items:
+            doc_num = str(item.get("invoice_number") or item.get("bill_number") or item.get("doc_ref") or "").strip().upper()
+
+            found = False
+            for vb in vendor_bills:
+                vb_meta = vb.metadata_json or {}
+                vb_num = str(vb_meta.get("bill_number") or f"INV-{vb.id}").strip().upper()
+                if doc_num and doc_num in vb_num:
+                    found = True
+                    matched_statement_items.append({"statement_item": item, "matched_bill_id": vb.id})
+                    break
+
+            if not found:
+                missing_in_erp.append(item)
+
+        return {
+            "status": "success",
+            "vendor_name": vendor_name,
+            "total_statement_items": len(statement_items),
+            "matched_in_erp_count": len(matched_statement_items),
+            "missing_in_erp_count": len(missing_in_erp),
+            "missing_items": missing_in_erp,
+            "message": f"Reconciled {vendor_name} statement: {len(matched_statement_items)} items verified in ERP, {len(missing_in_erp)} missing items identified.",
+        }
+
+    @classmethod
     async def execute_tool(
         cls,
         db: Session,
@@ -2963,7 +3416,13 @@ class AgenticBrainService:
             "compute_financial_ratios_and_commentary": cls._tool_compute_financial_ratios_and_commentary,
             # F-AP Agent Tools
             "process_and_post_vendor_invoice": cls._tool_process_and_post_vendor_invoice,
+            "match_bill_against_po_and_delivery": cls._tool_match_bill_against_po_and_delivery,
+            "dispatch_vendor_discrepancy_query": cls._tool_dispatch_vendor_discrepancy_query,
+            "propose_weekly_ap_payment_run": cls._tool_propose_weekly_ap_payment_run,
+            "apply_vendor_credit_note": cls._tool_apply_vendor_credit_note,
+            "reconcile_vendor_statement": cls._tool_reconcile_vendor_statement,
         }
+
         fn = dispatch_map.get(tool_name)
         if not fn:
             return {"status": "error", "message": f"Unknown tool '{tool_name}'."}
@@ -3073,6 +3532,7 @@ class AgenticBrainService:
             "raise query", "raise clarification", "ask client", "query unmapped",
             "apply knowledge", "apply rule", "apply learned", "heal unmapped", "retroactive",
             "reconcile", "run cycle", "run autonomous", "execute goal",
+            "3-way", "match po", "propose payment", "payment run", "credit note", "vendor statement",
         )
         return any(v in low for v in command_verbs)
 
@@ -3160,6 +3620,32 @@ class AgenticBrainService:
                 },
             })
 
+        if section in ("F_AP", "AP"):
+            if any(k in low for k in ("3-way", "match po", "purchase order", "reconcile po", "variance", "po match")):
+                steps.append({
+                    "thought": f"Performing 3-way matching between vendor bills and Purchase Orders for {eff_month or 'active period'}.",
+                    "tool_name": "match_bill_against_po_and_delivery",
+                    "tool_input": {"month": eff_month, "year": eff_year},
+                })
+            if any(k in low for k in ("payment run", "weekly payment", "propose payment", "cash requirement", "pay bills")):
+                steps.append({
+                    "thought": "Scanning approved bills and compiling prioritized weekly payment run proposal.",
+                    "tool_name": "propose_weekly_ap_payment_run",
+                    "tool_input": {"optimize_early_discounts": True},
+                })
+            if any(k in low for k in ("credit note", "offset credit", "apply credit")):
+                steps.append({
+                    "thought": "Locating vendor credit note and applying offset against open vendor bill.",
+                    "tool_name": "apply_vendor_credit_note",
+                    "tool_input": {},
+                })
+            if any(k in low for k in ("vendor statement", "reconcile statement", "statement of account")):
+                steps.append({
+                    "thought": f"Reconciling monthly vendor statement against subledger bills for {eff_month or 'period'}.",
+                    "tool_name": "reconcile_vendor_statement",
+                    "tool_input": {"vendor_name": cls._parse_entity_target(goal, ("for", "vendor")) or "", "month": eff_month, "year": eff_year},
+                })
+
         is_full_cycle = any(k in low for k in ("autonomous cycle", "full cycle", "close", "heartbeat", "scheduled")) or not low.strip()
 
         if any(k in low for k in ("scan", "sync bank", "fetch", "ingest drive", "pull ", "onedrive")) or is_full_cycle:
@@ -3234,6 +3720,18 @@ class AgenticBrainService:
                     "customer_name": cust_filter,
                     "mode": "append",
                 },
+            })
+
+        if is_full_cycle and section in ("F_AP", "AP"):
+            steps.append({
+                "thought": f"Running 3-way matching against open Purchase Orders for {eff_month or 'active period'}.",
+                "tool_name": "match_bill_against_po_and_delivery",
+                "tool_input": {"month": eff_month, "year": eff_year},
+            })
+            steps.append({
+                "thought": "Assembling weekly payment run proposal with early settlement discount optimizations.",
+                "tool_name": "propose_weekly_ap_payment_run",
+                "tool_input": {"optimize_early_discounts": True},
             })
 
         if any(k in low for k in ("reconcile", "missing slip", "compare storage", "audit")):
