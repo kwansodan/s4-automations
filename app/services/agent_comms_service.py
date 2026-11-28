@@ -234,17 +234,21 @@ class AgentCommsService:
                 if agents:
                     return c, agents[0]
 
-        # 4. Fallback to first client with an active agent
-        primary_client = clients[0]
-        agents = cls.sync_client_agents_list(primary_client)
-        if not agents:
-            default_ag = cls.enrich_agent_metadata(
-                primary_client.id,
-                {"id": f"agent_{primary_client.id}_ar", "name": "Primary Accounting Agent", "section": "AR"},
-                primary_client.custom_config,
-            )
-            return primary_client, default_ag
-        return primary_client, agents[0]
+        # 4. Fallback only if recipient address was empty/unspecified
+        if not clean_to:
+            primary_client = clients[0]
+            agents = cls.sync_client_agents_list(primary_client)
+            if not agents:
+                default_ag = cls.enrich_agent_metadata(
+                    primary_client.id,
+                    {"id": f"agent_{primary_client.id}_ar", "name": "Primary Accounting Agent", "section": "AR"},
+                    primary_client.custom_config,
+                )
+                return primary_client, default_ag
+            return primary_client, agents[0]
+
+        # 5. Quarantine unrecognized addresses in multi-tenant SaaS environments
+        raise ValueError(f"Unrecognized agent recipient email address: '{recipient_email}'. No registered agent matches this inbox.")
 
     @classmethod
     def resolve_agent_by_whatsapp(
@@ -437,6 +441,525 @@ class AgentCommsService:
         )
         return primary_client, default_ag
 
+    # =========================================================================
+    # Cross-Domain Classification, Trust Gating, and Handover Routing
+    # =========================================================================
+    AR_DOCUMENT_KEYWORDS = [
+        "delivery note", "delivery notes", "sales slip", "sales slips", "waybill", "waybills",
+        "dispatch note", "dispatch notes", "dispatch slip", "dispatch slips", "customer invoice",
+        "tally sheet", "tally sheets", "customer order", "goods delivery", "delivered to",
+        "received by customer", "driver name", "vehicle reg", "vehicle number", "trip sheet",
+        "daily slips", "daily slip", "customer slip", "customer delivery",
+    ]
+
+    AP_DOCUMENT_KEYWORDS = [
+        "tax invoice", "vendor invoice", "vendor bill", "bill to", "supplier invoice",
+        "purchase order", "wht", "withholding tax", "tin", "bank details", "payment terms",
+        "commercial invoice", "proforma invoice", "vendor statement",
+    ]
+
+    BANK_DOCUMENT_KEYWORDS = [
+        "bank statement", "account statement", "momo statement", "transaction statement",
+        "opening balance", "closing balance", "credit alert",
+    ]
+
+    @classmethod
+    def classify_inbound_payload_domain(
+        cls,
+        subject: str = "",
+        body_text: str = "",
+        attachments: Optional[List[Dict[str, Any]]] = None,
+    ) -> Tuple[str, float, str]:
+        """
+        Classifies the accounting domain of an inbound payload:
+        Returns (domain: "AR" | "AP" | "BANK" | "GL" | "UNKNOWN", confidence: float, reason: str).
+        """
+        text_content = f"{subject or ''} {body_text or ''}".lower()
+
+        att_filenames = []
+        for att in (attachments or []):
+            if isinstance(att, dict):
+                fname = str(att.get("filename") or att.get("file_name") or att.get("name") or "").lower()
+                if fname:
+                    att_filenames.append(fname)
+        combined_files = " ".join(att_filenames)
+
+        ar_score = 0
+        ap_score = 0
+        bank_score = 0
+
+        for kw in cls.AR_DOCUMENT_KEYWORDS:
+            if kw in text_content:
+                ar_score += 2
+            if kw in combined_files:
+                ar_score += 3
+
+        for fname in att_filenames:
+            if re.search(r"\b(?:dn|slip|waybill|delivery|dispatch)[\-_0-9]", fname):
+                ar_score += 3
+
+        for kw in cls.AP_DOCUMENT_KEYWORDS:
+            if kw in text_content:
+                ap_score += 2
+            if kw in combined_files:
+                ap_score += 3
+
+        for fname in att_filenames:
+            if re.search(r"\b(?:inv|bill|po|tax)[\-_0-9]", fname):
+                ap_score += 2
+
+        for kw in cls.BANK_DOCUMENT_KEYWORDS:
+            if kw in text_content:
+                bank_score += 2
+            if kw in combined_files:
+                bank_score += 3
+
+        if bank_score > ar_score and bank_score > ap_score and bank_score >= 2:
+            return "BANK", 0.95, "Detected bank statement or treasury transaction document."
+        if ar_score > ap_score and ar_score >= 2:
+            return "AR", 0.94, f"Detected customer delivery note or sales slip (score: {ar_score})."
+        if ap_score > ar_score and ap_score >= 2:
+            return "AP", 0.93, f"Detected vendor invoice or bill (score: {ap_score})."
+
+        return "UNKNOWN", 0.5, "Ambiguous document content."
+
+    @classmethod
+    def find_active_agent_for_section(
+        cls,
+        client: ClientOrganization,
+        target_section: str,
+    ) -> Optional[Dict[str, Any]]:
+        """Finds the primary active agent for a given section (e.g. 'AR', 'F_AP', 'BANK', 'GL')."""
+        raw_agents = cls.sync_client_agents_list(client)
+        target_norm = target_section.upper()
+        for ag in raw_agents:
+            if not isinstance(ag, dict):
+                continue
+            sec = str(ag.get("section") or ag.get("pipeline_type") or "").upper()
+            is_act = ag.get("is_active", True) is not False and ag.get("active", True) is not False
+            if is_act:
+                if target_norm == "AR" and sec in ("AR", "DAILY_SLIPS"):
+                    return ag
+                if target_norm in ("F_AP", "AP") and sec in ("F_AP", "AP"):
+                    return ag
+                if sec == target_norm:
+                    return ag
+        return None
+
+    @classmethod
+    async def dispatch_cross_agent_handover(
+        cls,
+        session: Session,
+        client: ClientOrganization,
+        source_agent: Dict[str, Any],
+        target_agent: Dict[str, Any],
+        sender_address: str,
+        subject: str,
+        body_text: str,
+        attachments: List[Dict[str, Any]],
+        channel: str,
+        inbound_msg: Optional[AgentMessage] = None,
+        send_external_reply: bool = True,
+    ) -> Dict[str, Any]:
+        """
+        Executes Option A (Automatic Cross-Agent Handover):
+        Transfers customer sales slips from F-AP to the active Daily AR Agent,
+        stages the records, logs audit trails, and notifies the sender.
+        """
+        from app.services.agentic_brain_service import AgenticBrainService, sanitize_no_em_dash
+        from app.services.audit_service import AuditService
+
+        target_name = str(target_agent.get("name") or "Daily AR Agent")
+        target_email = str(target_agent.get("agent_email") or "")
+        source_name = str(source_agent.get("name") or "F-AP Agent")
+        source_email = str(source_agent.get("agent_email") or "")
+
+        # 1. Update inbound message metadata
+        if inbound_msg:
+            inbound_msg.ai_metadata = dict(inbound_msg.ai_metadata or {})
+            inbound_msg.ai_metadata.update({
+                "cross_agent_handover": True,
+                "source_agent_id": source_agent.get("id"),
+                "target_agent_id": target_agent.get("id"),
+                "target_agent_name": target_name,
+                "target_section": "AR",
+                "handover_reason": "AR_SALES_SLIP_DETECTED",
+            })
+            flag_modified(inbound_msg, "ai_metadata")
+            session.add(inbound_msg)
+            session.commit()
+
+        # 2. Immutable Audit Trail
+        AuditService.log(
+            client_id=client.id,
+            action="CROSS_AGENT_HANDOVER",
+            actor_email=sender_address,
+            details={
+                "source_agent_id": source_agent.get("id"),
+                "source_section": source_agent.get("section"),
+                "target_agent_id": target_agent.get("id"),
+                "target_section": "AR",
+                "target_agent_name": target_name,
+                "attachments_count": len(attachments or []),
+                "filenames": [
+                    att.get("filename") or att.get("name")
+                    for att in (attachments or [])
+                    if isinstance(att, dict)
+                ],
+            },
+            source_type="agent_comms",
+            source_identifier=str(inbound_msg.id if inbound_msg else ""),
+        )
+
+        # 3. Dispatch execution to the Daily AR Agent runtime
+        goal = f"Cross-domain handover from {source_name}: Ingest and stage {len(attachments or [])} customer delivery note(s)/sales slip(s) from {sender_address}."
+        agent_run = None
+        try:
+            agent_run = await AgenticBrainService.plan_and_execute_goal(
+                db=session,
+                client=client,
+                agent=target_agent,
+                goal=goal,
+                trigger_type="CROSS_AGENT_HANDOVER",
+                trigger_source=f"f_ap_agent:{source_agent.get('id')}",
+                attachments=attachments or [],
+                explicit_human_command=True,
+            )
+        except Exception as err:
+            logger.warning(f"Handover execution notice on {target_name}: {err}")
+
+        # 4. Sender Notification
+        reply_subject = (
+            f"Re: {subject} [Handed over to {target_name}]"
+            if subject and not subject.lower().startswith("re:")
+            else f"Re: {subject}" if subject else f"[{target_name}] Handover Confirmation for {client.name}"
+        )
+        reply_body = (
+            f"Notice: Automatic Handover to {target_name}\n\n"
+            f"Dear Sender,\n\n"
+            f"We received your message with {len(attachments or [])} attachment(s).\n\n"
+            f"This inbox ({source_email or 'F-AP Agent'}) is dedicated to Accounts Payable (Vendor Invoices & Bills). "
+            f"The attached document(s) have been recognized as Customer Sales Slips / Delivery Notes (Accounts Receivable).\n\n"
+            f"To maintain statutory Segregation of Duties and ensure prompt processing, your request has been automatically routed to your organization's {target_name} for staging in the AR pipeline.\n\n"
+            f"- Target Agent: {target_name}\n"
+            f"- Status: Staged in AR Pipeline for Customer Invoicing\n"
+            f"- Direct AR Email: {target_email or 'Available in client portal'}\n\n"
+            f"For future customer sales slips, please send them directly to the {target_name}."
+        )
+        reply_body = sanitize_no_em_dash(reply_body)
+
+        # 5. Record Outbound Message
+        outbound_msg = AgentMessage(
+            client_id=client.id,
+            agent_id=source_agent.get("id"),
+            agent_name=source_name,
+            channel=channel,
+            direction="OUTBOUND",
+            sender_address=source_email or "ap@service4gh.com",
+            recipient_address=sender_address,
+            subject=reply_subject,
+            body_text=reply_body,
+            ai_metadata={
+                "cross_agent_handover": True,
+                "target_agent_id": target_agent.get("id"),
+                "target_agent_name": target_name,
+                "target_section": "AR",
+            },
+        )
+        session.add(outbound_msg)
+        session.commit()
+
+        # 6. External transport dispatch
+        if send_external_reply:
+            if channel == "EMAIL" and "@" in sender_address:
+                html_reply = cls._format_email_reply_html(
+                    client_name=client.name,
+                    agent_name=source_name,
+                    agent_email=source_email,
+                    reply_text=reply_body,
+                )
+                await MailjetService.send_email(
+                    to_email=sender_address,
+                    subject=reply_subject,
+                    html_content=html_reply,
+                    text_content=reply_body,
+                )
+            elif channel == "TELEGRAM":
+                from app.services.telegram_service import TelegramService
+                tg = TelegramService()
+                await tg.send_message(chat_id=sender_address, text=reply_body)
+            elif channel == "WHATSAPP":
+                custom_cfg = client.custom_config or {}
+                wa_cfg = dict(custom_cfg.get("whatsapp_config") or {})
+                if source_agent.get("whatsapp_phone_number"):
+                    wa_cfg["whatsapp_phone_number"] = source_agent.get("whatsapp_phone_number")
+                if source_agent.get("whatsapp_phone_number_id"):
+                    wa_cfg["whatsapp_phone_number_id"] = source_agent.get("whatsapp_phone_number_id")
+                await WhatsAppService.send_message(
+                    to_phone=sender_address,
+                    message_text=reply_body,
+                    tenant_whatsapp_config=wa_cfg,
+                )
+
+        return {
+            "success": True,
+            "status": "HANDED_OVER",
+            "client_id": client.id,
+            "agent_id": source_agent.get("id"),
+            "target_agent_id": target_agent.get("id"),
+            "target_section": "AR",
+            "reply_text": reply_body,
+            "agent_run": agent_run,
+            "channel": channel,
+        }
+
+    @classmethod
+    async def send_sod_boundary_rejection(
+        cls,
+        session: Session,
+        client: ClientOrganization,
+        agent: Dict[str, Any],
+        target_domain: str,
+        sender_address: str,
+        subject: str,
+        attachments: List[Dict[str, Any]],
+        channel: str,
+        inbound_msg: Optional[AgentMessage] = None,
+        send_external_reply: bool = True,
+    ) -> Dict[str, Any]:
+        """
+        Sends a Segregation of Duties boundary rejection notice when an AR document
+        arrives at the F-AP agent but no active Daily AR Agent exists.
+        """
+        from app.services.agentic_brain_service import sanitize_no_em_dash
+        from app.services.audit_service import AuditService
+
+        agent_name = str(agent.get("name") or "F-AP Agent")
+        agent_email = str(agent.get("agent_email") or "")
+
+        if inbound_msg:
+            inbound_msg.ai_metadata = dict(inbound_msg.ai_metadata or {})
+            inbound_msg.ai_metadata.update({
+                "sod_rejection": True,
+                "target_domain": target_domain,
+                "reason": "NO_ACTIVE_AR_AGENT",
+            })
+            flag_modified(inbound_msg, "ai_metadata")
+            session.add(inbound_msg)
+            session.commit()
+
+        AuditService.log(
+            client_id=client.id,
+            action="CROSS_DOMAIN_REJECTION",
+            actor_email=sender_address,
+            details={
+                "source_agent_id": agent.get("id"),
+                "source_section": agent.get("section"),
+                "target_domain": target_domain,
+                "reason": "NO_ACTIVE_AR_AGENT",
+                "attachments_count": len(attachments or []),
+            },
+            source_type="agent_comms",
+            source_identifier=str(inbound_msg.id if inbound_msg else ""),
+        )
+
+        reply_subject = (
+            f"Re: {subject} [Segregation of Duties Notice]"
+            if subject and not subject.lower().startswith("re:")
+            else f"Re: {subject}" if subject else f"Segregation of Duties Notice for {client.name}"
+        )
+        reply_body = (
+            "Attention: Segregation of Duties Notice - Accounts Payable Boundary\n\n"
+            "Dear Sender,\n\n"
+            f"We received your message with {len(attachments or [])} attachment(s).\n\n"
+            f"This inbox ({agent_email or 'F-AP Agent'}) is strictly dedicated to Accounts Payable (Vendor Invoices & Bills). "
+            "The attached document appears to be a Customer Sales Slip or Delivery Note (Accounts Receivable).\n\n"
+            "Under statutory accounting controls and Segregation of Duties (SoD), the F-AP Agent cannot generate customer sales invoices. "
+            "Furthermore, your organization does not currently have an active Daily AR Agent configured.\n\n"
+            "Action Required: Please forward these documents directly to your internal sales or billing team, "
+            "or contact your organization administrator to activate the Daily AR Agent."
+        )
+        reply_body = sanitize_no_em_dash(reply_body)
+
+        outbound_msg = AgentMessage(
+            client_id=client.id,
+            agent_id=agent.get("id"),
+            agent_name=agent_name,
+            channel=channel,
+            direction="OUTBOUND",
+            sender_address=agent_email or "ap@service4gh.com",
+            recipient_address=sender_address,
+            subject=reply_subject,
+            body_text=reply_body,
+            ai_metadata={
+                "sod_rejection": True,
+                "target_domain": target_domain,
+                "reason": "NO_ACTIVE_AR_AGENT",
+            },
+        )
+        session.add(outbound_msg)
+        session.commit()
+
+        if send_external_reply:
+            if channel == "EMAIL" and "@" in sender_address:
+                html_reply = cls._format_email_reply_html(
+                    client_name=client.name,
+                    agent_name=agent_name,
+                    agent_email=agent_email,
+                    reply_text=reply_body,
+                )
+                await MailjetService.send_email(
+                    to_email=sender_address,
+                    subject=reply_subject,
+                    html_content=html_reply,
+                    text_content=reply_body,
+                )
+            elif channel == "TELEGRAM":
+                from app.services.telegram_service import TelegramService
+                tg = TelegramService()
+                await tg.send_message(chat_id=sender_address, text=reply_body)
+            elif channel == "WHATSAPP":
+                custom_cfg = client.custom_config or {}
+                wa_cfg = dict(custom_cfg.get("whatsapp_config") or {})
+                if agent.get("whatsapp_phone_number"):
+                    wa_cfg["whatsapp_phone_number"] = agent.get("whatsapp_phone_number")
+                if agent.get("whatsapp_phone_number_id"):
+                    wa_cfg["whatsapp_phone_number_id"] = agent.get("whatsapp_phone_number_id")
+                await WhatsAppService.send_message(
+                    to_phone=sender_address,
+                    message_text=reply_body,
+                    tenant_whatsapp_config=wa_cfg,
+                )
+
+        return {
+            "success": True,
+            "status": "REJECTED_SOD",
+            "client_id": client.id,
+            "agent_id": agent.get("id"),
+            "target_domain": target_domain,
+            "reply_text": reply_body,
+            "channel": channel,
+        }
+
+    @classmethod
+    async def send_zero_trust_disclosure_denial(
+        cls,
+        session: Session,
+        client: ClientOrganization,
+        agent: Dict[str, Any],
+        sender_address: str,
+        subject: str,
+        channel: str,
+        inbound_msg: Optional[AgentMessage] = None,
+        send_external_reply: bool = True,
+    ) -> Dict[str, Any]:
+        """
+        Enforces Zero-Trust financial data privacy: denies disclosure of balances,
+        payment dates, or account details to unverified senders.
+        """
+        from app.services.agentic_brain_service import sanitize_no_em_dash
+        from app.services.audit_service import AuditService
+
+        agent_name = str(agent.get("name") or "F-AP Agent")
+        agent_email = str(agent.get("agent_email") or "")
+
+        if inbound_msg:
+            inbound_msg.ai_metadata = dict(inbound_msg.ai_metadata or {})
+            inbound_msg.ai_metadata.update({
+                "blocked_zero_trust": True,
+                "reason": "UNVERIFIED_FINANCIAL_INQUIRY",
+            })
+            flag_modified(inbound_msg, "ai_metadata")
+            session.add(inbound_msg)
+            session.commit()
+
+        AuditService.log(
+            client_id=client.id,
+            action="UNVERIFIED_FINANCIAL_INQUIRY_BLOCKED",
+            actor_email=sender_address,
+            details={
+                "source_agent_id": agent.get("id"),
+                "sender": sender_address,
+                "subject": subject,
+            },
+            source_type="agent_comms",
+            source_identifier=str(inbound_msg.id if inbound_msg else ""),
+        )
+
+        reply_subject = (
+            f"Re: {subject} [Verification Required]"
+            if subject and not subject.lower().startswith("re:")
+            else f"Re: {subject}" if subject else f"Verification Notice for {client.name}"
+        )
+        reply_body = (
+            "Security Notice: Verification Required for Financial Data\n\n"
+            "Dear Sender,\n\n"
+            "We received your inquiry regarding account balances, payment status, or financial records.\n\n"
+            "Under our Zero-Trust financial data protection policy, confidential ledger balances and payment details "
+            "can only be provided to verified vendor contacts or authorized organizational personnel.\n\n"
+            "Action Required: If you are an authorized representative of an approved vendor or client stakeholder, "
+            "please contact your designated account manager or submit your query through the official client portal."
+        )
+        reply_body = sanitize_no_em_dash(reply_body)
+
+        outbound_msg = AgentMessage(
+            client_id=client.id,
+            agent_id=agent.get("id"),
+            agent_name=agent_name,
+            channel=channel,
+            direction="OUTBOUND",
+            sender_address=agent_email or "ap@service4gh.com",
+            recipient_address=sender_address,
+            subject=reply_subject,
+            body_text=reply_body,
+            ai_metadata={
+                "blocked_zero_trust": True,
+                "reason": "UNVERIFIED_FINANCIAL_INQUIRY",
+            },
+        )
+        session.add(outbound_msg)
+        session.commit()
+
+        if send_external_reply:
+            if channel == "EMAIL" and "@" in sender_address:
+                html_reply = cls._format_email_reply_html(
+                    client_name=client.name,
+                    agent_name=agent_name,
+                    agent_email=agent_email,
+                    reply_text=reply_body,
+                )
+                await MailjetService.send_email(
+                    to_email=sender_address,
+                    subject=reply_subject,
+                    html_content=html_reply,
+                    text_content=reply_body,
+                )
+            elif channel == "TELEGRAM":
+                from app.services.telegram_service import TelegramService
+                tg = TelegramService()
+                await tg.send_message(chat_id=sender_address, text=reply_body)
+            elif channel == "WHATSAPP":
+                custom_cfg = client.custom_config or {}
+                wa_cfg = dict(custom_cfg.get("whatsapp_config") or {})
+                if agent.get("whatsapp_phone_number"):
+                    wa_cfg["whatsapp_phone_number"] = agent.get("whatsapp_phone_number")
+                if agent.get("whatsapp_phone_number_id"):
+                    wa_cfg["whatsapp_phone_number_id"] = agent.get("whatsapp_phone_number_id")
+                await WhatsAppService.send_message(
+                    to_phone=sender_address,
+                    message_text=reply_body,
+                    tenant_whatsapp_config=wa_cfg,
+                )
+
+        return {
+            "success": True,
+            "status": "BLOCKED_ZERO_TRUST",
+            "client_id": client.id,
+            "agent_id": agent.get("id"),
+            "reply_text": reply_body,
+            "channel": channel,
+        }
+
     @classmethod
     async def process_inbound_agent_message(
         cls,
@@ -504,9 +1027,104 @@ class AgentCommsService:
         session.commit()
         session.refresh(inbound_msg)
 
-        # 2. Check for Conversational Teaching / Knowledge Instructions
+        # 1b. Sender Trust Tier Evaluation & Zero-Trust Security Gating
+        from app.services.sender_domain_service import SenderDomainService
+        trust_tier, tier_meta = SenderDomainService.classify_sender_trust_tier(session, client, sender_address)
+        inbound_msg.ai_metadata = dict(inbound_msg.ai_metadata or {})
+        inbound_msg.ai_metadata.update({
+            "sender_trust_tier": trust_tier,
+            "sender_tier_meta": tier_meta,
+        })
+        flag_modified(inbound_msg, "ai_metadata")
+        session.add(inbound_msg)
+        session.commit()
+
+        # Tier 4 (External / Unknown Domain) Policy Enforcement
+        if trust_tier == SenderDomainService.TIER_4_UNKNOWN:
+            # A. Unsolicited Spam / Cold Marketing: silently quarantine with ZERO outbound reply
+            if SenderDomainService.is_spam_or_marketing(subject or "", clean_body):
+                inbound_msg.ai_metadata["is_spam"] = True
+                inbound_msg.ai_metadata["action"] = "QUARANTINED_NO_REPLY"
+                flag_modified(inbound_msg, "ai_metadata")
+                session.add(inbound_msg)
+                session.commit()
+                logger.info(f"Quarantined unsolicited marketing/spam from {sender_address} with zero outbound reply.")
+                return {
+                    "success": True,
+                    "client_id": client.id,
+                    "agent_id": agent_id,
+                    "status": "QUARANTINED_SPAM",
+                    "message": "Message identified as unsolicited spam/marketing and silently quarantined.",
+                    "reply_text": "",
+                }
+
+            # B. Financial / Payment Inquiry: Zero-Trust Denial
+            if SenderDomainService.is_financial_balance_or_payment_query(clean_body):
+                return await cls.send_zero_trust_disclosure_denial(
+                    session=session,
+                    client=client,
+                    agent=agent,
+                    sender_address=sender_address,
+                    subject=subject or "",
+                    channel=norm_channel,
+                    inbound_msg=inbound_msg,
+                    send_external_reply=send_external_reply,
+                )
+
+        # 1c. Cross-Domain Routing (Option A: Automatic Handover of Customer Delivery Notes / Slips)
+        if section in ("F_AP", "AP"):
+            detected_domain, conf, reason = cls.classify_inbound_payload_domain(
+                subject=subject or "",
+                body_text=clean_body,
+                attachments=attachments,
+            )
+            if detected_domain == "AR":
+                ar_agent = cls.find_active_agent_for_section(client, "AR")
+                if ar_agent:
+                    return await cls.dispatch_cross_agent_handover(
+                        session=session,
+                        client=client,
+                        source_agent=agent,
+                        target_agent=ar_agent,
+                        sender_address=sender_address,
+                        subject=subject or "",
+                        body_text=clean_body,
+                        attachments=attachments or [],
+                        channel=norm_channel,
+                        inbound_msg=inbound_msg,
+                        send_external_reply=send_external_reply,
+                    )
+                else:
+                    return await cls.send_sod_boundary_rejection(
+                        session=session,
+                        client=client,
+                        agent=agent,
+                        target_domain="AR",
+                        sender_address=sender_address,
+                        subject=subject or "",
+                        attachments=attachments or [],
+                        channel=norm_channel,
+                        inbound_msg=inbound_msg,
+                        send_external_reply=send_external_reply,
+                    )
+
+        # 2. Check for Conversational Teaching / Knowledge Instructions (Requires Tier 1 or Tier 2)
         learned_entries: List[ClientKnowledgeEntry] = []
         if cls._looks_like_teaching_instruction(clean_body, subject):
+            if trust_tier == SenderDomainService.TIER_4_UNKNOWN:
+                from app.services.agentic_brain_service import sanitize_no_em_dash
+                unauth_reply = sanitize_no_em_dash(
+                    "Notice: Conversational knowledge teaching and ledger rules can only be configured by "
+                    "authorized internal client personnel or managing accounting supervisors."
+                )
+                return {
+                    "success": False,
+                    "status": "UNAUTHORIZED_TEACHING_ATTEMPT",
+                    "client_id": client.id,
+                    "agent_id": agent_id,
+                    "reply_text": unauth_reply,
+                    "learned_rules": [],
+                }
             teach_source = (
                 "EMAIL_TEACHING"
                 if norm_channel == "EMAIL"
@@ -1076,7 +1694,7 @@ Sender: {sender_address}.
         agent_name: str,
         agent_email: str,
         reply_text: str,
-        learned_entries: List[ClientKnowledgeEntry],
+        learned_entries: Optional[List[ClientKnowledgeEntry]] = None,
     ) -> str:
         """Formats a clean HTML email body for outbound agent replies."""
         paragraphs = "".join(
