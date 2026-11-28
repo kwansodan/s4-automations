@@ -102,11 +102,11 @@ export const ACCOUNTING_PLATFORMS: AccountingPlatformInfo[] = [
   {
     id: 'odoo',
     name: 'Odoo Accounting & ERP',
-    regionalPopularity: 'Major Open-Source ERP for Wholesale & Trading',
+    regionalPopularity: 'Major Open-Source ERP for Wholesale & Trading in West Africa',
     icon: '🟣',
-    status: 'in_progress',
+    status: 'live',
     targetProtocol: 'Odoo JSON-RPC / REST API',
-    description: 'Integrated ERP widely adopted across West African distribution and logistics firms. In progress.',
+    description: 'Integrated ERP widely adopted across West African distribution, trading, and manufacturing firms. Native JSON-RPC vendor bill creation and original document archiving.',
   },
   {
     id: 'tally_prime',

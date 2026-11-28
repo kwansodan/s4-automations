@@ -310,9 +310,27 @@ Return strictly valid JSON conforming to the schema.
 
         start_time = time.time()
         prompt = f"""
-You are an expert accounts payable clerk. Analyze this vendor bill/invoice.
-Extract the vendor name, bill date, bill number, currency (default GHS if not found), total amount, and line items.
-For line items, extract description, quantity, unit_rate, and amount.
+You are a senior accounts payable controller and tax specialist. Analyze this vendor bill/invoice document thoroughly.
+Extract the following information:
+1. vendor_name: Full legal trade or trading name of the vendor/supplier.
+2. vendor_tin: Taxpayer Identification Number, GRA TIN, FIRS TIN, IFU, or VAT number if present.
+3. bill_date: Invoice date in YYYY-MM-DD or DD/MM/YYYY format.
+4. due_date: Payment due date if stated.
+5. bill_number: Vendor invoice or bill reference number.
+6. po_number: Purchase order number (PO or LPO) if referenced.
+7. currency: Billing currency ISO code (e.g. GHS, NGN, XOF, USD, EUR, GBP). Default to GHS if not specified.
+8. subtotal_amount: Net amount before statutory taxes and levies.
+9. tax_breakdown: Key-value dictionary of individual statutory taxes and levies (e.g. NHIL, GETFund, COVID-19, VAT, TVA).
+10. total_tax_amount: Total sum of all taxes and levies.
+11. total_amount: Gross total payable amount on invoice.
+12. wht_applicable: Boolean true if withholding tax is mentioned or indicated.
+13. wht_rate_percent: Withholding tax rate percentage if noted.
+14. wht_amount: Total withholding tax deducted or payable if noted.
+15. net_payable_amount: Net payable amount after WHT deduction.
+16. bank_name, bank_account_number, bank_account_name, bank_sort_code: Vendor bank remittance instructions if present.
+17. momo_number, momo_merchant_name: Mobile money merchant payment details if present.
+18. items: Array of line items with item_description, item_code, quantity, unit_rate, amount, tax_rate, tax_amount.
+
 Return strictly valid JSON conforming to the schema.
 """
         
@@ -380,6 +398,39 @@ Return strictly valid JSON conforming to the schema.
                     error_message=str(e),
                 )
                 raise RuntimeError(f"Vendor bill extraction failed for {file_name}: {e}")
+
+    def _safe_parse_bill_extraction(self, text: str, file_name: str) -> OCRAPBillExtraction:
+        """Parses and normalizes vendor bill extraction JSON output."""
+        import json
+        cleaned = re.sub(r"^```json\s*", "", text.strip(), flags=re.MULTILINE)
+        cleaned = re.sub(r"```$", "", cleaned.strip(), flags=re.MULTILINE)
+
+        json_match = re.search(r"(\{[\s\S]*\})", cleaned)
+        candidate_json = json_match.group(1) if json_match else cleaned
+
+        try:
+            data = json.loads(candidate_json)
+        except Exception as e:
+            logger.error(f"Failed to decode vendor bill JSON: {e}. Raw content: {text[:200]}")
+            data = {}
+
+        if not isinstance(data, dict):
+            data = {}
+
+        # Default fallbacks
+        if not data.get("vendor_name"):
+            data["vendor_name"] = "Unknown Vendor"
+        if not data.get("bill_date"):
+            from datetime import date
+            data["bill_date"] = date.today().isoformat()
+        if not data.get("currency"):
+            data["currency"] = "GHS"
+        if not data.get("total_amount") and data.get("subtotal_amount"):
+            data["total_amount"] = data["subtotal_amount"]
+        elif not data.get("total_amount"):
+            data["total_amount"] = 0.0
+
+        return OCRAPBillExtraction.model_validate(data)
 
     @retry(
         reraise=True,

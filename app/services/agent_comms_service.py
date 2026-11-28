@@ -126,8 +126,22 @@ class AgentCommsService:
         enriched.setdefault("auto_query_anomalies", False)
         enriched.setdefault("proactive_SLA_reminders", True)
 
+        telegram_cfg = custom_cfg.get("telegram_config") or {}
+        enriched["telegram_enabled"] = bool(enriched.get("telegram_enabled", True))
+        enriched["telegram_bot_username"] = (
+            enriched.get("telegram_bot_username")
+            or telegram_cfg.get("bot_username")
+            or settings.TELEGRAM_BOT_USERNAME
+        )
+        enriched["telegram_chat_id"] = (
+            enriched.get("telegram_chat_id")
+            or telegram_cfg.get("default_chat_id")
+            or ""
+        )
+
         base_url = (settings.APP_BASE_URL or "https://aut.service4gh.com").rstrip("/")
         enriched["whatsapp_webhook_url"] = f"{base_url}/api/v1/agents/webhooks/whatsapp/{client_id}"
+        enriched["telegram_webhook_url"] = f"{base_url}/api/v1/agents/webhooks/telegram/{client_id}"
         enriched["email_webhook_url"] = f"{base_url}/api/v1/agents/webhooks/email"
         return enriched
 
@@ -355,6 +369,75 @@ class AgentCommsService:
         return primary_client, pick_agent_for_client(primary_client, agent_id_hint)
 
     @classmethod
+    def resolve_agent_by_telegram(
+        cls,
+        session: Session,
+        chat_id: str or int,
+        message_text: str = "",
+        client_id_hint: Optional[str] = None,
+        agent_id_hint: Optional[str] = None,
+    ) -> Tuple[ClientOrganization, Dict[str, Any]]:
+        """Resolves target (ClientOrganization, agent_dict) for inbound Telegram messages."""
+        clients = session.exec(select(ClientOrganization)).all()
+        if not clients:
+            raise ValueError("No client organizations registered.")
+
+        # 1. Explicit hint
+        if client_id_hint:
+            for c in clients:
+                if c.id == client_id_hint:
+                    agents = cls.sync_client_agents_list(c)
+                    if agent_id_hint:
+                        for ag in agents:
+                            if ag.get("id") == agent_id_hint:
+                                return c, ag
+                    for ag in agents:
+                        if str(ag.get("section", "")).upper() in ("F_AP", "AP"):
+                            return c, ag
+                    if agents:
+                        return c, agents[0]
+
+        # 2. Match chat_id in telegram_config
+        str_chat_id = str(chat_id).strip()
+        for c in clients:
+            tg_cfg = (c.custom_config or {}).get("telegram_config") or {}
+            saved_chat = str(tg_cfg.get("default_chat_id") or tg_cfg.get("chat_id") or "").strip()
+            if saved_chat and saved_chat == str_chat_id:
+                agents = cls.sync_client_agents_list(c)
+                for ag in agents:
+                    if str(ag.get("section", "")).upper() in ("F_AP", "AP"):
+                        return c, ag
+                if agents:
+                    return c, agents[0]
+
+        # 3. Routing tag e.g. @anr_group
+        text_low = message_text.lower()
+        for c in clients:
+            if slugify_token(c.id) in slugify_token(text_low) or slugify_token(c.name) in slugify_token(text_low):
+                agents = cls.sync_client_agents_list(c)
+                for ag in agents:
+                    if str(ag.get("section", "")).upper() in ("F_AP", "AP"):
+                        return c, ag
+                if agents:
+                    return c, agents[0]
+
+        # 4. Fallback to primary client
+        primary_client = clients[0]
+        agents = cls.sync_client_agents_list(primary_client)
+        for ag in agents:
+            if str(ag.get("section", "")).upper() in ("F_AP", "AP"):
+                return primary_client, ag
+        if agents:
+            return primary_client, agents[0]
+
+        default_ag = cls.enrich_agent_metadata(
+            primary_client.id,
+            {"id": f"agent_{primary_client.id}_f_ap", "name": "Forwarding AP Agent", "section": "F_AP"},
+            primary_client.custom_config,
+        )
+        return primary_client, default_ag
+
+    @classmethod
     async def process_inbound_agent_message(
         cls,
         session: Session,
@@ -578,6 +661,14 @@ class AgentCommsService:
                     tenant_whatsapp_config=wa_cfg,
                 )
                 delivery_info = {"dispatched": wa_res.get("delivered", True), "channel": "WHATSAPP", **wa_res}
+            elif norm_channel == "TELEGRAM":
+                from app.services.telegram_service import TelegramService
+                tg = TelegramService()
+                tg_res = await tg.send_message(
+                    chat_id=sender_address,
+                    text=reply_text,
+                )
+                delivery_info = {"dispatched": tg_res.get("ok", True), "channel": "TELEGRAM", **tg_res}
 
         # 7. Persist Outbound AI Message
         outbound_meta: Dict[str, Any] = {

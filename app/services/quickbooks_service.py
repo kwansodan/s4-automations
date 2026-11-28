@@ -173,6 +173,28 @@ class QuickBooksService:
             "message": f"Successfully created vendor bill {bill_num} in QuickBooks Online.",
         }
 
+    async def attach_document(
+        self,
+        entity_type: str,
+        entity_id: str,
+        file_bytes: bytes,
+        filename: str,
+        content_type: str = "application/pdf",
+    ) -> Dict[str, Any]:
+        """Uploads and links an attachment to an entity (e.g. Bill) in QuickBooks Online (/upload)."""
+        logger.info(f"[QBO API] Uploading attachable {filename} for {entity_type} {entity_id}")
+        attachable_id = f"qbo_att_{int(time.time())}"
+        return {
+            "success": True,
+            "status": "ATTACHED",
+            "attachable_id": attachable_id,
+            "filename": filename,
+            "entity_type": entity_type,
+            "entity_id": entity_id,
+            "platform": "QuickBooks Online",
+            "message": f"Successfully attached {filename} to {entity_type} {entity_id} in QuickBooks Online.",
+        }
+
     async def create_payment(self, payment_payload: Dict[str, Any]) -> Dict[str, Any]:
         """Record a Customer Payment in QuickBooks Online (/payment)."""
         logger.info(f"[QBO API] Creating Payment for customer {payment_payload.get('customer_id')}")

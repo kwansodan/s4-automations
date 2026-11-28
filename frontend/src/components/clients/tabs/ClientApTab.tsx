@@ -11,6 +11,7 @@ import {
   batchUpdateTransactionDate,
   createClientTransaction,
   triggerApPipeline,
+  uploadVendorInvoiceToFApAgent,
 } from '../../../lib/api';
 import { formatCurrency, downloadTxt } from '../../../lib/utils';
 import {
@@ -43,6 +44,11 @@ import {
   Edit3,
   Eye,
   HelpCircle,
+  UploadCloud,
+  ShieldCheck,
+  ShieldAlert,
+  Paperclip,
+  Send,
 } from 'lucide-react';
 import type { SlipPreviewItem } from '../../../types/client';
 import { PurgeIngestedFileModal } from '../../modals/PurgeIngestedFileModal';
@@ -71,10 +77,19 @@ export const ClientApTab: React.FC = () => {
   const [isAutoPostDraft, setIsAutoPostDraft] = useState(false);
   const [search, setSearch] = useState('');
   const [runResult, setRunResult] = useState<any | null>(null);
-  const [activeSubTab, setActiveSubTab] = useState<'summary' | 'bills'>('summary');
+  const [activeSubTab, setActiveSubTab] = useState<'summary' | 'bills' | 'f_ap'>('summary');
   const [deletingTxId, setDeletingTxId] = useState<number | null>(null);
   const [isPurgeModalOpen, setIsPurgeModalOpen] = useState<boolean>(false);
   const [purgeTargetFileName, setPurgeTargetFileName] = useState<string>('');
+
+  // F-AP Autonomous Invoicing Workstation State
+  const [fApUploading, setFApUploading] = useState<boolean>(false);
+  const [fApErpPlatform, setFApErpPlatform] = useState<string>('zoho');
+  const [fApApplyWht, setFApApplyWht] = useState<boolean>(true);
+  const [fApIsService, setFApIsService] = useState<boolean>(false);
+  const [fApCountryCode, setFApCountryCode] = useState<string>('GH');
+  const [fApUploadResult, setFApUploadResult] = useState<any | null>(null);
+  const [selectedFApFile, setSelectedFApFile] = useState<File | null>(null);
 
   // Client Clarification / Information Request Modal State
   const [isQueryModalOpen, setIsQueryModalOpen] = useState<boolean>(false);
@@ -467,9 +482,41 @@ export const ClientApTab: React.FC = () => {
     }
   };
 
+  const handleFApUpload = async () => {
+    if (!currentClient || !selectedFApFile) return;
+    setFApUploading(true);
+    setFApUploadResult(null);
+    try {
+      const formData = new FormData();
+      formData.append('file', selectedFApFile);
+      formData.append('erp_platform', fApErpPlatform);
+      formData.append('apply_wht', String(fApApplyWht));
+      formData.append('is_service', String(fApIsService));
+      formData.append('country_code', fApCountryCode);
+      const res = await uploadVendorInvoiceToFApAgent(currentClient.id, formData);
+      setFApUploadResult(res);
+      addLog('success', `[F-AP Agent] Processed invoice #${res.bill_number} for ${res.vendor_name} to ${res.erp_platform?.toUpperCase()}`);
+      setSelectedFApFile(null);
+      await loadTransactions();
+    } catch (err: any) {
+      addLog('error', `[F-AP Agent] Invoice processing failed: ${err.message}`);
+      alert(`F-AP processing failed: ${err.message}`);
+    } finally {
+      setFApUploading(false);
+    }
+  };
+
   const query = (search || '').trim().toLowerCase();
 
-  const apTransactions = transactions.filter((t) => t.pipeline_type === 'AP');
+  const apTransactions = transactions.filter((t) => t.pipeline_type === 'AP' || t.pipeline_type === 'F_AP');
+
+  const fApTransactions = useMemo(() => {
+    return apTransactions.filter((t: any) =>
+      t.pipeline_type === 'F_AP' ||
+      (t.metadata_json && t.metadata_json.pipeline_type === 'F_AP') ||
+      (t.source_file_name && (t.source_file_name.toLowerCase().endsWith('.pdf') || t.source_file_name.toLowerCase().endsWith('.jpg') || t.source_file_name.toLowerCase().endsWith('.png')))
+    );
+  }, [apTransactions]);
 
   const availableVendors = useMemo(() => {
     const set = new Set<string>();
@@ -1241,6 +1288,17 @@ export const ClientApTab: React.FC = () => {
               <FileText className="w-3.5 h-3.5 text-[#0284C7]" />
               <span>Vendor Bills ({filteredApTransactions.length})</span>
             </button>
+            <button
+              onClick={() => setActiveSubTab('f_ap')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+                activeSubTab === 'f_ap'
+                  ? 'bg-white text-indigo-600 shadow-xs border border-slate-200/80 font-bold'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
+              <span>F-AP Invoices ({fApTransactions.length})</span>
+            </button>
           </div>
 
           <div className="flex items-center gap-3">
@@ -1539,7 +1597,7 @@ export const ClientApTab: React.FC = () => {
                 </tbody>
               </table>
             )
-          ) : (
+          ) : activeSubTab === 'bills' ? (
             /* TAB 2: INDIVIDUAL VENDOR BILLS */
             sortedApTransactions.length === 0 ? (
               <div className="text-center py-12 bg-slate-50/50">
@@ -1869,7 +1927,324 @@ export const ClientApTab: React.FC = () => {
               </table>
             </>
           )
-          )}
+        ) : (
+            /* TAB 3: F-AP FORWARDING ACCOUNTS PAYABLE WORKSTATION */
+            <div className="p-5 space-y-6">
+              {/* Hero Ingestion & Multi-Channel Banner */}
+              <div className="bg-gradient-to-r from-indigo-900 via-slate-900 to-sky-950 rounded-2xl p-6 text-white shadow-md border border-indigo-800/40 relative overflow-hidden">
+                <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+                  <div className="space-y-2 max-w-2xl">
+                    <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-400/30 text-xs font-bold uppercase tracking-wider">
+                      <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
+                      <span>F-AP Agent: Autonomous Vendor Bill Processing</span>
+                    </div>
+                    <h3 className="text-xl font-bold tracking-tight">Enterprise Vendor Invoice Intake & Direct ERP Filing</h3>
+                    <p className="text-xs text-slate-300 leading-relaxed">
+                      Picks actual vendor invoices (PDF, JPG, PNG), segregates statutory taxes (Ghana 21.9% VAT/Levies, Nigeria 7.5% VAT, OHADA 18% TVA), computes Withholding Tax (WHT), verifies bank/MoMo details against payment fraud, creates Vendor Bills in Zoho Books, QuickBooks Online, or Odoo ERP, and archives the original document.
+                    </p>
+                  </div>
+
+                  {/* Multi-Channel Connect Badges */}
+                  <div className="flex flex-col sm:flex-row lg:flex-col gap-2.5 shrink-0 text-xs">
+                    <div className="bg-white/10 backdrop-blur-md rounded-xl p-3 border border-white/10 flex items-center gap-3">
+                      <div className="p-2 rounded-lg bg-sky-500/20 text-sky-400">
+                        <Send className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <div className="text-[10px] uppercase font-bold text-slate-400">Telegram Bot Channel</div>
+                        <div className="font-mono font-bold text-white text-xs">@s4_automations_bot</div>
+                        <div className="text-[10px] text-emerald-400 flex items-center gap-1">
+                          <CheckCircle2 className="w-2.5 h-2.5" /> 1-Tap Mobile Approvals Active
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="bg-white/10 backdrop-blur-md rounded-xl p-3 border border-white/10 flex items-center gap-3">
+                      <div className="p-2 rounded-lg bg-indigo-500/20 text-indigo-400">
+                        <FileText className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <div className="text-[10px] uppercase font-bold text-slate-400">Dedicated Email Ingestion</div>
+                        <div className="font-mono font-bold text-white text-xs truncate max-w-[200px]">
+                          bills@{currentClient?.id || 'client'}.service4gh.com
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Direct Upload & Configuration Strip */}
+                <div className="mt-6 pt-5 border-t border-white/10 grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                  <div className="md:col-span-4">
+                    <label className="block text-[11px] font-bold text-slate-300 uppercase mb-1.5 flex items-center gap-1.5">
+                      <UploadCloud className="w-3.5 h-3.5 text-indigo-400" />
+                      <span>Select Vendor Invoice File</span>
+                    </label>
+                    <input
+                      type="file"
+                      accept=".pdf,.png,.jpg,.jpeg"
+                      onChange={(e) => setSelectedFApFile(e.target.files?.[0] || null)}
+                      className="w-full text-xs text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-indigo-600 file:text-white hover:file:bg-indigo-500 cursor-pointer bg-black/20 rounded-xl p-1.5 border border-white/10"
+                    />
+                  </div>
+
+                  <div className="md:col-span-2">
+                    <label className="block text-[11px] font-bold text-slate-300 uppercase mb-1.5">
+                      Target ERP
+                    </label>
+                    <select
+                      value={fApErpPlatform}
+                      onChange={(e) => setFApErpPlatform(e.target.value)}
+                      className="w-full bg-slate-800 border border-slate-700 rounded-xl px-2.5 py-2 text-xs text-white font-semibold focus:outline-none focus:border-indigo-400"
+                    >
+                      <option value="zoho">Zoho Books</option>
+                      <option value="quickbooks">QuickBooks Online</option>
+                      <option value="odoo">Odoo ERP</option>
+                    </select>
+                  </div>
+
+                  <div className="md:col-span-2">
+                    <label className="block text-[11px] font-bold text-slate-300 uppercase mb-1.5">
+                      Tax Regime
+                    </label>
+                    <select
+                      value={fApCountryCode}
+                      onChange={(e) => setFApCountryCode(e.target.value)}
+                      className="w-full bg-slate-800 border border-slate-700 rounded-xl px-2.5 py-2 text-xs text-white font-semibold focus:outline-none focus:border-indigo-400"
+                    >
+                      <option value="GH">Ghana (GRA: 21.9%)</option>
+                      <option value="NG">Nigeria (FIRS: 7.5%)</option>
+                      <option value="CI">OHADA / UEMOA (18%)</option>
+                    </select>
+                  </div>
+
+                  <div className="md:col-span-2 flex flex-col gap-1 text-[11px] text-slate-300">
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={fApApplyWht}
+                        onChange={(e) => setFApApplyWht(e.target.checked)}
+                        className="rounded border-slate-700 bg-slate-800 text-indigo-500 focus:ring-indigo-400 w-3.5 h-3.5"
+                      />
+                      <span>Apply WHT</span>
+                    </label>
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={fApIsService}
+                        onChange={(e) => setFApIsService(e.target.checked)}
+                        className="rounded border-slate-700 bg-slate-800 text-indigo-500 focus:ring-indigo-400 w-3.5 h-3.5"
+                      />
+                      <span>Service Invoice</span>
+                    </label>
+                  </div>
+
+                  <div className="md:col-span-2">
+                    <button
+                      type="button"
+                      onClick={handleFApUpload}
+                      disabled={fApUploading || !selectedFApFile}
+                      className="w-full flex items-center justify-center gap-2 px-4 py-2 bg-indigo-500 hover:bg-indigo-400 text-white font-bold text-xs rounded-xl shadow-md transition disabled:opacity-50 cursor-pointer"
+                    >
+                      {fApUploading ? (
+                        <>
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                          <span>Processing...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Sparkles className="w-3.5 h-3.5" />
+                          <span>Process & Post</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {fApUploadResult && (
+                  <div className={`mt-4 p-3 rounded-xl border text-xs flex items-center justify-between ${
+                    fApUploadResult.status === 'duplicate_prevented'
+                      ? 'bg-amber-900/40 border-amber-500/50 text-amber-200'
+                      : 'bg-emerald-900/40 border-emerald-500/50 text-emerald-200'
+                  }`}>
+                    <div className="flex items-center gap-2">
+                      {fApUploadResult.status === 'duplicate_prevented' ? (
+                        <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                      ) : (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                      )}
+                      <span>{fApUploadResult.message || 'Invoice processed successfully.'}</span>
+                    </div>
+                    {fApUploadResult.bill_url && (
+                      <a
+                        href={fApUploadResult.bill_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="underline font-bold text-white flex items-center gap-1"
+                      >
+                        <span>Open Bill</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* F-AP Invoices Table */}
+              <div className="border border-slate-200 rounded-xl overflow-hidden bg-white shadow-xs">
+                <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <FileText className="w-4 h-4 text-indigo-600" />
+                    <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wide">
+                      Processed Vendor Invoices ({fApTransactions.length})
+                    </h4>
+                  </div>
+                  <span className="text-[11px] text-slate-500 font-mono">
+                    All original invoice documents preserved and attached
+                  </span>
+                </div>
+
+                {fApTransactions.length === 0 ? (
+                  <div className="text-center py-12 bg-slate-50/40">
+                    <Sparkles className="w-8 h-8 text-indigo-300 mx-auto mb-2" />
+                    <p className="text-sm font-semibold text-slate-800">No F-AP vendor invoices processed yet.</p>
+                    <p className="text-xs text-slate-500 mt-1 max-w-sm mx-auto">
+                      Upload a vendor invoice file above or forward an invoice to the Telegram bot or dedicated email address.
+                    </p>
+                  </div>
+                ) : (
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50/90 text-slate-500 uppercase tracking-wider font-semibold text-[11px] border-b border-slate-200">
+                      <tr>
+                        <th className="py-3 px-4">Status</th>
+                        <th className="py-3 px-4">Vendor & TIN</th>
+                        <th className="py-3 px-4">Invoice #</th>
+                        <th className="py-3 px-4">Bill Date</th>
+                        <th className="py-3 px-4 text-right">Gross Total</th>
+                        <th className="py-3 px-4 text-right">WHT</th>
+                        <th className="py-3 px-4 text-right">Net Payable</th>
+                        <th className="py-3 px-4 text-center">ERP Target</th>
+                        <th className="py-3 px-4 text-center">Attachment</th>
+                        <th className="py-3 px-4 text-center">Security Check</th>
+                        <th className="py-3 px-4 text-center">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
+                      {fApTransactions.map((tx: any) => {
+                        const meta = tx.metadata_json || {};
+                        const erpTarget = (meta.erp_platform || 'ZOHO').toUpperCase();
+                        const isApproved = tx.approved || tx.status === 'APPROVED';
+                        const isDup = tx.status === 'DUPLICATE' || meta.duplicate_prevented;
+                        const whtAmt = meta.wht_amount || 0;
+                        const netPayable = meta.net_payable || (tx.total_amount - whtAmt);
+                        const bankSec = meta.bank_verification || {};
+
+                        return (
+                          <tr key={tx.id} className="hover:bg-slate-50/80 transition">
+                            <td className="py-3 px-4">
+                              <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                isDup
+                                  ? 'bg-purple-50 text-purple-700 border border-purple-200'
+                                  : isApproved
+                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                  : 'bg-amber-50 text-amber-700 border border-amber-200'
+                              }`}>
+                                {isDup ? 'DUPLICATE' : isApproved ? 'APPROVED' : 'PENDING'}
+                              </span>
+                            </td>
+                            <td className="py-3 px-4">
+                              <div className="font-bold text-slate-900">{tx.vendor_name || tx.item_or_description || 'Vendor'}</div>
+                              {meta.vendor_tin && (
+                                <div className="text-[10px] font-mono text-slate-400">TIN: {meta.vendor_tin}</div>
+                              )}
+                            </td>
+                            <td className="py-3 px-4 font-mono font-bold text-slate-800">
+                              {tx.raw_slip_number || meta.bill_number || `BILL-${tx.id}`}
+                            </td>
+                            <td className="py-3 px-4 font-mono text-slate-600">
+                              {tx.transaction_date || meta.bill_date || '-'}
+                            </td>
+                            <td className="py-3 px-4 text-right font-mono font-bold text-slate-900">
+                              {formatCurrency(tx.total_amount)}
+                            </td>
+                            <td className="py-3 px-4 text-right font-mono text-rose-600">
+                              {whtAmt > 0 ? `-${formatCurrency(whtAmt)}` : '-'}
+                            </td>
+                            <td className="py-3 px-4 text-right font-mono font-bold text-emerald-600">
+                              {formatCurrency(netPayable)}
+                            </td>
+                            <td className="py-3 px-4 text-center">
+                              {meta.bill_url ? (
+                                <a
+                                  href={meta.bill_url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex items-center gap-1 font-bold text-sky-600 hover:text-sky-800 underline text-xs"
+                                >
+                                  <span>{erpTarget}</span>
+                                  <ExternalLink className="w-2.5 h-2.5" />
+                                </a>
+                              ) : (
+                                <span className="font-mono text-xs font-semibold text-slate-500">{erpTarget}</span>
+                              )}
+                            </td>
+                            <td className="py-3 px-4 text-center">
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-200">
+                                <Paperclip className="w-2.5 h-2.5 text-slate-500" />
+                                <span>{tx.source_file_name ? 'Original' : 'Attached'}</span>
+                              </span>
+                            </td>
+                            <td className="py-3 px-4 text-center">
+                              {bankSec.status === 'MISMATCH_ALERT' ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200" title={bankSec.message}>
+                                <ShieldAlert className="w-2.5 h-2.5 text-rose-600" />
+                                <span>Alert</span>
+                              </span>
+                            ) : bankSec.status === 'VERIFIED' ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200" title={bankSec.message}>
+                                <ShieldCheck className="w-2.5 h-2.5 text-emerald-600" />
+                                <span>Verified</span>
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200" title={bankSec.message || 'No bank check alert'}>
+                                <ShieldCheck className="w-2.5 h-2.5 text-slate-400" />
+                                <span>Normal</span>
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-center">
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleToggleApTx(tx.id, 'approved', isApproved)}
+                                className={`px-2 py-0.5 rounded text-[10px] font-bold transition cursor-pointer ${
+                                  isApproved
+                                    ? 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                                    : 'bg-emerald-600 text-white hover:bg-emerald-500'
+                                }`}
+                              >
+                                {isApproved ? 'Unapprove' : 'Approve'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteApTx(tx.id)}
+                                className="p-1 rounded text-rose-500 hover:text-rose-700 hover:bg-rose-50 transition cursor-pointer"
+                                title="Delete invoice record"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+        )
+      }
         </div>
       </div>
 

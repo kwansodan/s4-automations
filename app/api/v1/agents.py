@@ -2,7 +2,7 @@
 
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, UploadFile, File, Form
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 from sqlalchemy.orm.attributes import flag_modified
@@ -14,7 +14,7 @@ from app.api.deps import (
 )
 from app.config import settings
 from app.db.session import get_db_session
-from app.models.db_models import AgentMessage, ClientKnowledgeEntry, ClientOrganization
+from app.models.db_models import AgentMessage, ClientKnowledgeEntry, ClientOrganization, StagedTransaction
 from app.services.agent_comms_service import AgentCommsService
 from app.services.audit_service import AuditService
 from app.services.client_knowledge_service import ClientKnowledgeService
@@ -391,6 +391,170 @@ async def _handle_whatsapp_inbound(
         "primary_result": results[0] if results else None,
         "results": results,
     }
+
+
+@router.post("/webhooks/telegram", summary="Global Telegram Bot Webhook")
+async def inbound_global_telegram_webhook(
+    request: Request,
+    db: Session = Depends(get_db_session),
+) -> Dict[str, Any]:
+    """Receives inbound Telegram messages and callback queries."""
+    return await _handle_telegram_inbound(request=request, db=db, client_id_hint=None)
+
+
+@router.post("/webhooks/telegram/{client_id}", summary="Tenant Telegram Bot Webhook")
+async def inbound_tenant_telegram_webhook(
+    client_id: str,
+    request: Request,
+    db: Session = Depends(get_db_session),
+) -> Dict[str, Any]:
+    """Receives inbound Telegram messages routed to a specific tenant."""
+    return await _handle_telegram_inbound(request=request, db=db, client_id_hint=client_id)
+
+
+async def _handle_telegram_inbound(
+    request: Request,
+    db: Session,
+    client_id_hint: Optional[str] = None,
+) -> Dict[str, Any]:
+    from app.services.telegram_service import TelegramService
+    from app.services.agentic_brain_service import AgenticBrainService
+    tg = TelegramService()
+
+    try:
+        update = await request.json()
+    except Exception:
+        update = {}
+
+    if not isinstance(update, dict):
+        return {"ok": True, "status": "IGNORED"}
+
+    # Handle inline button callbacks (e.g. 1-tap mobile approval/hold)
+    callback_query = update.get("callback_query")
+    if callback_query and isinstance(callback_query, dict):
+        cb_id = str(callback_query.get("id", ""))
+        cb_data = str(callback_query.get("data", ""))
+        msg = callback_query.get("message", {}) or {}
+        chat_id = msg.get("chat", {}).get("id")
+
+        if cb_data.startswith("fap_approve:"):
+            staged_id_str = cb_data.split(":", 1)[1]
+            staged = db.exec(select(StagedTransaction).where(StagedTransaction.id == int(staged_id_str) if staged_id_str.isdigit() else staged_id_str)).first()
+            if staged:
+                staged.status = "APPROVED"
+                db.add(staged)
+                db.commit()
+                meta = staged.metadata_json or {}
+                bill_num = meta.get("bill_number") or staged.accounting_ref_id or staged.id
+                vnd_name = meta.get("vendor_name") or staged.item_or_description or "Vendor"
+                await tg.answer_callback_query(cb_id, text=f"Bill #{bill_num} Approved!", show_alert=False)
+                if chat_id:
+                    await tg.send_message(
+                        chat_id,
+                        f"<b>Approval Confirmed:</b> Vendor Bill #{bill_num} for {vnd_name} ({staged.total_amount:,.2f}) approved by AP Controller."
+                    )
+                return {"ok": True, "action": "approved", "staged_id": staged_id_str}
+
+        elif cb_data.startswith("fap_hold:"):
+            staged_id_str = cb_data.split(":", 1)[1]
+            staged = db.exec(select(StagedTransaction).where(StagedTransaction.id == int(staged_id_str) if staged_id_str.isdigit() else staged_id_str)).first()
+            if staged:
+                staged.status = "PENDING"
+                meta = dict(staged.metadata_json or {})
+                meta["hold_reason"] = "AP Controller placed on hold via Telegram."
+                staged.metadata_json = meta
+                db.add(staged)
+                db.commit()
+                bill_num = meta.get("bill_number") or staged.accounting_ref_id or staged.id
+                vnd_name = meta.get("vendor_name") or staged.item_or_description or "Vendor"
+                await tg.answer_callback_query(cb_id, text=f"Bill #{bill_num} Placed on Hold.", show_alert=True)
+                if chat_id:
+                    await tg.send_message(
+                        chat_id,
+                        f"<b>Held for Review:</b> Vendor Bill #{bill_num} for {vnd_name} placed on hold."
+                    )
+                return {"ok": True, "action": "hold", "staged_id": staged_id_str}
+
+        await tg.answer_callback_query(cb_id, text="Action received.")
+        return {"ok": True, "action": "acknowledged"}
+
+    # Handle standard messages (text or document/photo attachments)
+    message = update.get("message")
+    if not message or not isinstance(message, dict):
+        return {"ok": True, "status": "NO_MESSAGE"}
+
+    chat = message.get("chat", {}) or {}
+    chat_id = chat.get("id")
+    text = message.get("text") or message.get("caption") or ""
+    sender_user = message.get("from", {}) or {}
+    sender_name = sender_user.get("first_name") or sender_user.get("username") or str(chat_id)
+
+    # Check for document or photo
+    doc = message.get("document")
+    photos = message.get("photo")
+
+    file_bytes: Optional[bytes] = None
+    filename = "invoice.pdf"
+    mime_type = "application/pdf"
+
+    if doc and isinstance(doc, dict):
+        file_id = doc.get("file_id")
+        filename = doc.get("file_name") or f"doc_{file_id}.pdf"
+        mime_type = doc.get("mime_type") or "application/pdf"
+        if file_id:
+            file_bytes, _ = await tg.download_file(file_id)
+    elif photos and isinstance(photos, list) and len(photos) > 0:
+        best_photo = photos[-1]
+        file_id = best_photo.get("file_id")
+        filename = f"photo_{file_id}.jpg"
+        mime_type = "image/jpeg"
+        if file_id:
+            file_bytes, _ = await tg.download_file(file_id)
+
+    # Resolve client and agent
+    try:
+        client, agent = AgentCommsService.resolve_agent_by_telegram(
+            session=db,
+            chat_id=chat_id,
+            message_text=text,
+            client_id_hint=client_id_hint,
+        )
+    except Exception as e:
+        logger.warning(f"Telegram agent resolution notice: {e}")
+        if chat_id:
+            await tg.send_message(chat_id, f"Could not route message to a registered client: {e}")
+        return {"ok": False, "error": str(e)}
+
+    # If document/photo was provided, process as Vendor Invoice with F-AP Agent
+    if file_bytes:
+        res = await AgenticBrainService.execute_tool(
+            db=db,
+            client=client,
+            agent=agent,
+            tool_name="process_and_post_vendor_invoice",
+            tool_input={
+                "file_bytes": file_bytes,
+                "filename": filename,
+                "mime_type": mime_type,
+                "telegram_chat_id": chat_id,
+            },
+        )
+        return {"ok": True, "result": res}
+
+    # Text-only inquiry
+    processed = await AgentCommsService.process_inbound_agent_message(
+        session=db,
+        client=client,
+        agent=agent,
+        channel="TELEGRAM",
+        sender_address=str(chat_id),
+        recipient_address=agent.get("telegram_bot_username") or "TelegramBot",
+        body_text=text,
+        subject=None,
+        attachments=None,
+        send_external_reply=True,
+    )
+    return {"ok": True, "result": processed}
 
 
 # -------------------------------------------------------------------------
@@ -800,4 +964,57 @@ async def update_agent_autonomy_policy(
     )
 
     return {"success": True, "agent": updated_agent}
+
+
+@router.post("/{client_id}/f-ap/process-invoice", summary="Direct Vendor Invoice Processing for F-AP Agent")
+async def process_vendor_invoice_upload(
+    client_id: str,
+    file: UploadFile = File(...),
+    erp_platform: Optional[str] = Form(default="zoho"),
+    apply_wht: bool = Form(default=True),
+    is_service: bool = Form(default=False),
+    country_code: Optional[str] = Form(default="GH"),
+    db: Session = Depends(get_db_session),
+    _admin: dict = Depends(require_admin_user),
+) -> Dict[str, Any]:
+    """Uploads a vendor invoice PDF or image directly to the F-AP Agent for OCR, statutory tax audit, deduplication, and ERP bill creation."""
+    from app.services.agentic_brain_service import AgenticBrainService
+
+    verify_client_access(db, _admin, client_id, allow_missing_for_platform_admin=True)
+    client = db.exec(select(ClientOrganization).where(ClientOrganization.id == client_id)).first()
+    if not client:
+        raise HTTPException(status_code=404, detail=f"Client '{client_id}' not found.")
+
+    file_bytes = await file.read()
+    if not file_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+
+    agent = None
+    for ag in (client.agents or []) + (client.pipelines or []):
+        if ag.get("section") in ("F_AP", "AP") or ag.get("entity_type") in ("ap_vendor_bill", "ap_invoice"):
+            agent = ag
+            break
+    if not agent:
+        agent = {
+            "id": f"agent_{client.id}_f_ap",
+            "name": "Forwarding AP Agent",
+            "section": "F_AP",
+        }
+
+    res = await AgenticBrainService.execute_tool(
+        db=db,
+        client=client,
+        agent=agent,
+        tool_name="process_and_post_vendor_invoice",
+        tool_input={
+            "file_bytes": file_bytes,
+            "filename": file.filename or "vendor_invoice.pdf",
+            "mime_type": file.content_type or "application/pdf",
+            "erp_platform": erp_platform or "zoho",
+            "apply_wht": apply_wht,
+            "is_service": is_service,
+            "country_code": country_code or "GH",
+        },
+    )
+    return res
 

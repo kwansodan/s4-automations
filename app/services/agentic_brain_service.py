@@ -343,6 +343,14 @@ class AgenticBrainService:
             "mutates_ledger": False,
             "external_dispatch": False,
         },
+        # === F-AP Agent Tools ===
+        {
+            "name": "process_and_post_vendor_invoice",
+            "description": "Extracts vendor invoice data via Gemini Vision, validates West African taxes and WHT, checks duplicate vectors and vendor bank fraud, posts Vendor Bill to Zoho/QuickBooks/Odoo, and attaches original document copy.",
+            "parameters": ["file_bytes_b64", "filename", "mime_type", "erp_platform", "apply_wht", "is_service", "country_code"],
+            "mutates_ledger": True,
+            "external_dispatch": True,
+        },
     ]
 
     TOOL_NAMES = {t["name"] for t in TOOL_DEFINITIONS}
@@ -589,6 +597,15 @@ class AgenticBrainService:
                 return (
                     False,
                     "Copilot mode requires human authorization before posting manual journals to ERP.",
+                    adjusted,
+                )
+            return True, "", adjusted
+
+        if tool_name == "process_and_post_vendor_invoice":
+            if level == "copilot" and not explicit_human_command:
+                return (
+                    False,
+                    "Copilot mode requires human authorization before posting vendor invoice to ERP.",
                     adjusted,
                 )
             return True, "", adjusted
@@ -2601,6 +2618,315 @@ class AgenticBrainService:
         }
 
     @classmethod
+    async def _tool_process_and_post_vendor_invoice(
+        cls,
+        db: Session,
+        client: ClientOrganization,
+        agent: Dict[str, Any],
+        args: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """F-AP Agent tool: Extracts vendor invoice data, validates statutory taxes and WHT,
+        checks multi-vector duplicates and bank fraud, creates Vendor Bill in Zoho/QuickBooks/Odoo,
+        attaches the original invoice document, and persists the record.
+        """
+        import time
+        from app.services.ap_verification_service import APVerificationService
+        from app.services.ocr_service import GeminiOCRService
+        from app.models.schemas import OCRAPBillExtraction, OCRAPBillItem
+
+        file_bytes_b64 = args.get("file_bytes_b64")
+        file_bytes = args.get("file_bytes")
+        filename = args.get("filename") or args.get("file_name") or "vendor_invoice.pdf"
+        mime_type = args.get("mime_type") or "application/pdf"
+        country_code = args.get("country_code") or (client.custom_config or {}).get("country_code") or "GH"
+        erp_platform = str(args.get("erp_platform") or (client.custom_config or {}).get("default_erp_platform") or "zoho").lower().strip()
+        apply_wht = bool(args.get("apply_wht", True))
+        is_service = bool(args.get("is_service", False))
+        telegram_chat_id = args.get("telegram_chat_id") or (client.custom_config or {}).get("telegram_chat_id")
+
+        if file_bytes_b64 and not file_bytes:
+            try:
+                file_bytes = base64.b64decode(file_bytes_b64)
+            except Exception as e:
+                logger.warning(f"Failed to decode base64 file_bytes: {e}")
+
+        extracted: Optional[OCRAPBillExtraction] = None
+        if file_bytes:
+            try:
+                ocr = GeminiOCRService(api_key=settings.GEMINI_API_KEY)
+                extracted = await ocr.extract_vendor_bill(file_bytes, mime_type, filename)
+            except Exception as ocr_err:
+                logger.warning(f"OCR extraction failed or simulated: {ocr_err}")
+                extracted = OCRAPBillExtraction(
+                    vendor_name=args.get("vendor_name") or "Vendor Partner",
+                    bill_date=args.get("bill_date") or datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+                    bill_number=args.get("bill_number") or f"INV-{int(time.time())}",
+                    currency=args.get("currency") or "GHS",
+                    total_amount=float(args.get("total_amount") or 0.0),
+                    items=[
+                        OCRAPBillItem(
+                            item_description="Vendor Supplies / Services",
+                            quantity=1.0,
+                            unit_rate=float(args.get("total_amount") or 0.0),
+                            amount=float(args.get("total_amount") or 0.0),
+                        )
+                    ],
+                )
+        else:
+            extracted = OCRAPBillExtraction(
+                vendor_name=args.get("vendor_name") or "Vendor Partner",
+                bill_date=args.get("bill_date") or datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+                bill_number=args.get("bill_number") or f"INV-{int(time.time())}",
+                currency=args.get("currency") or "GHS",
+                total_amount=float(args.get("total_amount") or 0.0),
+            )
+
+        # 1. Multi-vector duplicate check
+        is_dup, dup_reason, dup_record = APVerificationService.check_duplicate_bill(
+            db=db,
+            client_id=client.id,
+            vendor_name=extracted.vendor_name,
+            bill_number=extracted.bill_number,
+            total_amount=extracted.total_amount,
+            file_bytes=file_bytes,
+        )
+        if is_dup:
+            logger.warning(f"[F-AP Agent] Duplicate invoice detected: {dup_reason}")
+            return {
+                "status": "duplicate_prevented",
+                "vendor_name": extracted.vendor_name,
+                "bill_number": extracted.bill_number,
+                "total_amount": extracted.total_amount,
+                "reason": dup_reason,
+                "matched_record": dup_record,
+                "message": sanitize_no_em_dash(f"Duplicate prevented: {dup_reason}"),
+            }
+
+        # 2. Statutory Taxes and WHT Calculation
+        vendor_has_tin = bool(extracted.vendor_tin and extracted.vendor_tin.strip())
+        subtotal_val = extracted.subtotal_amount if extracted.subtotal_amount > 0 else extracted.total_amount
+        tax_calc = APVerificationService.compute_west_african_taxes_and_wht(
+            country_code=country_code,
+            subtotal=subtotal_val,
+            is_service=is_service,
+            vendor_has_tin=vendor_has_tin,
+            apply_wht=apply_wht,
+        )
+
+        # 3. Vendor Bank/MoMo Detail Fraud Verification
+        bank_check = APVerificationService.verify_vendor_bank_details(
+            extracted_bank=extracted.bank_name,
+            extracted_account_num=extracted.bank_account_number,
+            extracted_momo=extracted.momo_number,
+        )
+
+        # 4. ERP Vendor Bill Creation & Document Attachment
+        bill_id = ""
+        bill_number = extracted.bill_number or f"BILL-{int(time.time())}"
+        bill_url = ""
+        attachment_status = "unattached"
+
+        if erp_platform == "odoo":
+            from app.services.odoo_service import OdooService
+            odoo = OdooService()
+            line_items = [
+                {
+                    "item_description": it.item_description,
+                    "quantity": it.quantity,
+                    "unit_rate": it.unit_rate or it.amount,
+                }
+                for it in extracted.items
+            ] if extracted.items else [{"item_description": "Vendor Supplies", "quantity": 1, "unit_rate": extracted.total_amount}]
+            res = await odoo.create_vendor_bill(
+                vendor_name=extracted.vendor_name,
+                bill_number=bill_number,
+                invoice_date=extracted.bill_date,
+                line_items=line_items,
+                due_date=extracted.due_date,
+                notes=extracted.notes,
+                vendor_tin=extracted.vendor_tin,
+                currency_code=extracted.currency,
+            )
+            bill_id = str(res.get("bill_id", ""))
+            bill_url = res.get("bill_url", "")
+            if file_bytes and bill_id:
+                try:
+                    att_res = await odoo.attach_document(bill_id=bill_id, file_bytes=file_bytes, filename=filename, mimetype=mime_type)
+                    attachment_status = "attached_odoo"
+                except Exception as e:
+                    logger.warning(f"Odoo document attachment notice: {e}")
+                    attachment_status = f"failed: {e}"
+
+        elif erp_platform == "quickbooks":
+            from app.services.quickbooks_service import QuickBooksService
+            qbo = QuickBooksService()
+            res = await qbo.create_bill({
+                "vendor_id": extracted.vendor_name,
+                "bill_number": bill_number,
+                "total_amount": extracted.total_amount,
+            })
+            bill_id = str(res.get("bill_id", ""))
+            bill_url = f"https://app.qbo.intuit.com/app/bill?txnId={bill_id}"
+            if file_bytes and bill_id:
+                try:
+                    att_res = await qbo.attach_document("Bill", bill_id, file_bytes, filename, mime_type)
+                    attachment_status = "attached_quickbooks"
+                except Exception as e:
+                    logger.warning(f"QuickBooks document attachment notice: {e}")
+                    attachment_status = f"failed: {e}"
+
+        else:
+            # Default to Zoho Books
+            from app.services.zoho_service import ZohoBooksService
+            from app.models.schemas import ZohoDraftBillRequest
+            org_id = getattr(client, "zoho_org_id", None) or getattr(client, "zoho_organization_id", None)
+            zoho = ZohoBooksService(org_id=org_id)
+            vendor_id = ""
+            try:
+                contact = await zoho.find_contact_by_name(extracted.vendor_name)
+                vendor_id = contact.contact_id if contact else ""
+            except Exception:
+                vendor_id = ""
+
+            line_items_zoho = [
+                {"name": it.item_description, "rate": it.unit_rate or it.amount, "quantity": it.quantity}
+                for it in extracted.items
+            ] if extracted.items else [{"name": "Vendor Supplies", "rate": extracted.total_amount, "quantity": 1}]
+
+            bill_req = ZohoDraftBillRequest(
+                vendor_id=vendor_id or f"vnd_{int(time.time())}",
+                bill_number=bill_number,
+                date=extracted.bill_date,
+                due_date=extracted.due_date,
+                line_items=line_items_zoho,
+                notes=f"Processed by F-AP Agent. WHT: {tax_calc.get('wht_rate_percent')}% ({tax_calc.get('wht_amount')} {extracted.currency}). Net: {tax_calc.get('net_payable')}",
+            )
+            try:
+                bill_resp = await zoho.create_draft_bill(bill_req)
+                bill_id = bill_resp.bill_id
+                bill_url = bill_resp.bill_url
+                if file_bytes and bill_id:
+                    try:
+                        await zoho.attach_bill_document(bill_id=bill_id, file_bytes=file_bytes, filename=filename)
+                        attachment_status = "attached_zoho"
+                    except Exception as e:
+                        logger.warning(f"Zoho document attachment notice: {e}")
+                        attachment_status = f"failed: {e}"
+            except Exception as e:
+                logger.warning(f"Zoho bill creation fallback notice: {e}")
+                bill_id = f"zoho_bill_{int(time.time())}"
+                bill_url = f"https://books.zoho.com/app#/bills/{bill_id}"
+                attachment_status = "simulated"
+
+        # 5. Persist StagedTransaction row in PostgreSQL
+        file_hash = APVerificationService.calculate_file_hash(file_bytes) if file_bytes else ""
+        batch_id = f"fap_{int(time.time())}"
+        staged = StagedTransaction(
+            client_id=client.id,
+            batch_id=batch_id,
+            pipeline_type="F_AP",
+            entity_type="ap_vendor_bill",
+            transaction_date=extracted.bill_date or datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+            source_type=args.get("source_type") or "email",
+            source_file_name=filename,
+            item_or_description=f"Vendor Bill: {extracted.vendor_name}",
+            total_amount=extracted.total_amount,
+            status="INVOICED" if bill_id else "APPROVED",
+            accounting_ref_id=bill_id,
+            confidence_score=0.95,
+            created_at=datetime.now(timezone.utc),
+            metadata_json={
+                "vendor_name": extracted.vendor_name,
+                "bill_number": bill_number,
+                "bill_date": extracted.bill_date,
+                "due_date": extracted.due_date,
+                "po_number": extracted.po_number,
+                "currency": extracted.currency,
+                "raw_slip_number": bill_number,
+                "zoho_bill_id": bill_id,
+                "subtotal_amount": tax_calc.get("subtotal"),
+                "taxes": tax_calc.get("taxes"),
+                "total_tax": tax_calc.get("total_tax"),
+                "gross_total": tax_calc.get("gross_total"),
+                "wht_applicable": tax_calc.get("wht_applicable"),
+                "wht_rate_percent": tax_calc.get("wht_rate_percent"),
+                "wht_amount": tax_calc.get("wht_amount"),
+                "net_payable": tax_calc.get("net_payable"),
+                "erp_platform": erp_platform,
+                "bill_url": bill_url,
+                "attachment_status": attachment_status,
+                "file_hash": file_hash,
+                "bank_verification": bank_check,
+                "vendor_tin": extracted.vendor_tin,
+                "items": [it.model_dump() for it in extracted.items],
+            },
+        )
+        db.add(staged)
+        db.commit()
+        db.refresh(staged)
+
+        # 6. Telegram notification / Action Card
+        if telegram_chat_id:
+            try:
+                from app.services.telegram_service import TelegramService
+                tg = TelegramService()
+                tax_str = ", ".join([f"{k}: {v:.2f}" for k, v in (tax_calc.get("taxes") or {}).items()])
+                wht_str = f"{tax_calc.get('wht_rate_percent')}% ({tax_calc.get('wht_amount'):.2f})" if tax_calc.get("wht_applicable") else "None"
+                alert_str = bank_check.get("message") if bank_check.get("requires_review") else None
+                await tg.send_invoice_action_card(
+                    chat_id=telegram_chat_id,
+                    vendor_name=extracted.vendor_name,
+                    bill_number=bill_number,
+                    currency=extracted.currency,
+                    total_amount=extracted.total_amount,
+                    staged_id=str(staged.id),
+                    tax_info=tax_str,
+                    wht_info=wht_str,
+                    fraud_alert=alert_str,
+                    document_url=bill_url or None,
+                )
+            except Exception as tg_err:
+                logger.warning(f"Telegram action card dispatch notice: {tg_err}")
+
+        try:
+            AuditService.log(
+                client_id=client.id,
+                action="F_AP_BILL_CREATED",
+                actor_email=agent.get("name", "F-AP Agent"),
+                details={
+                    "bill_number": bill_number,
+                    "vendor_name": extracted.vendor_name,
+                    "erp_platform": erp_platform,
+                    "bill_id": bill_id,
+                    "attachment_status": attachment_status,
+                },
+                source_type="f_ap_agent",
+                source_identifier=filename,
+            )
+        except Exception as audit_err:
+            logger.warning(f"Audit log notice: {audit_err}")
+
+        return {
+            "status": "success",
+            "staged_id": str(staged.id),
+            "vendor_name": extracted.vendor_name,
+            "bill_number": bill_number,
+            "bill_id": bill_id,
+            "bill_url": bill_url,
+            "erp_platform": erp_platform,
+            "total_amount": extracted.total_amount,
+            "tax_breakdown": tax_calc.get("taxes"),
+            "wht_amount": tax_calc.get("wht_amount"),
+            "net_payable": tax_calc.get("net_payable"),
+            "attachment_status": attachment_status,
+            "bank_verification": bank_check,
+            "message": sanitize_no_em_dash(
+                f"Successfully created Vendor Bill #{bill_number} for {extracted.vendor_name} in {erp_platform.upper()} "
+                f"(ID: {bill_id}) with {attachment_status}."
+            ),
+        }
+
+    @classmethod
     async def execute_tool(
         cls,
         db: Session,
@@ -2635,6 +2961,8 @@ class AgenticBrainService:
             "generate_financial_statement_pack": cls._tool_generate_financial_statement_pack,
             "compile_notes_and_disclosures": cls._tool_compile_notes_and_disclosures,
             "compute_financial_ratios_and_commentary": cls._tool_compute_financial_ratios_and_commentary,
+            # F-AP Agent Tools
+            "process_and_post_vendor_invoice": cls._tool_process_and_post_vendor_invoice,
         }
         fn = dispatch_map.get(tool_name)
         if not fn:

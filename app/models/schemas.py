@@ -700,19 +700,62 @@ class StatsSummary(BaseModel):
 class OCRAPBillItem(BaseModel):
     """Extracted single line item from a vendor bill."""
     item_description: str
+    item_code: Optional[str] = ""
     quantity: float = 1.0
     unit_rate: float = 0.0
     amount: float = 0.0
+    tax_rate: Optional[float] = 0.0
+    tax_amount: Optional[float] = 0.0
+    account_code: Optional[str] = ""
+    confidence_score: ConfidenceLevel = Field(default=ConfidenceLevel.HIGH)
+
+    @field_validator("quantity", "unit_rate", "amount", "tax_rate", "tax_amount", mode="before")
+    @classmethod
+    def _coerce_floats(cls, v):
+        if v is None or v == "":
+            return 0.0
+        try:
+            return float(v)
+        except (ValueError, TypeError):
+            return 0.0
+
 
 class OCRAPBillExtraction(BaseModel):
-    """Full extraction response for a vendor bill."""
+    """Full extraction response for a vendor bill with West African statutory tax segregation and bank details."""
     vendor_name: str
+    vendor_tin: Optional[str] = ""
     bill_date: str
+    due_date: Optional[str] = ""
     bill_number: str = ""
+    po_number: Optional[str] = ""
     currency: str = "GHS"
-    total_amount: float
+    subtotal_amount: float = 0.0
+    tax_breakdown: Dict[str, float] = Field(default_factory=dict)
+    total_tax_amount: float = 0.0
+    total_amount: float = 0.0
+    wht_applicable: bool = False
+    wht_rate_percent: float = 0.0
+    wht_amount: float = 0.0
+    net_payable_amount: float = 0.0
+    bank_name: Optional[str] = ""
+    bank_account_number: Optional[str] = ""
+    bank_account_name: Optional[str] = ""
+    bank_sort_code: Optional[str] = ""
+    momo_number: Optional[str] = ""
+    momo_merchant_name: Optional[str] = ""
+    notes: Optional[str] = ""
     items: List[OCRAPBillItem] = Field(default_factory=list)
     overall_confidence: ConfidenceLevel = Field(default=ConfidenceLevel.HIGH)
+
+    @field_validator("subtotal_amount", "total_tax_amount", "total_amount", "wht_rate_percent", "wht_amount", "net_payable_amount", mode="before")
+    @classmethod
+    def _coerce_amounts(cls, v):
+        if v is None or v == "":
+            return 0.0
+        try:
+            return float(v)
+        except (ValueError, TypeError):
+            return 0.0
 
 class BankTransactionUpdate(BaseModel):
     """Request from client portal to update a bank transaction explanation."""

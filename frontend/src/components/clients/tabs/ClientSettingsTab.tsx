@@ -56,7 +56,7 @@ export const ClientSettingsTab: React.FC = () => {
   const [configSaveSuccess, setConfigSaveSuccess] = useState(false);
   const [isDeletingOrg, setIsDeletingOrg] = useState(false);
 
-  const activePlatform = (currentClient.accounting_software || 'zoho_books') as 'zoho_books' | 'quickbooks_online' | 'xero';
+  const activePlatform = (currentClient.accounting_software || 'zoho_books') as 'zoho_books' | 'quickbooks_online' | 'xero' | 'odoo';
   const platformMeta = ACCOUNTING_PLATFORMS.find((p) => p.id === activePlatform) || ACCOUNTING_PLATFORMS[0];
 
   // 1-Click OAuth State

@@ -3204,6 +3204,20 @@ export async function triggerAgentHeartbeat(payload?: {
   return handleResponse(res, 'Trigger multi-agent heartbeat sweep');
 }
 
+export async function uploadVendorInvoiceToFApAgent(
+  clientId: string,
+  formData: FormData
+): Promise<any> {
+  const headers = getAuthHeaders();
+  delete (headers as Record<string, string>)['Content-Type'];
+  const res = await resilientFetch(`/api/v1/agents/${clientId}/f-ap/process-invoice`, {
+    method: 'POST',
+    headers,
+    body: formData,
+  });
+  return handleResponse<any>(res, 'Upload vendor invoice to F-AP agent');
+}
+
 // =========================================================================
 // Platform Admin Console (/api/v1/admin/*)
 // =========================================================================

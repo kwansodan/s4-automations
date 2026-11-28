@@ -134,6 +134,34 @@ class Settings(BaseSettings):
         description="Default webhook verification token for Meta WhatsApp Cloud API",
     )
 
+    # Telegram Bot Gateway
+    TELEGRAM_BOT_TOKEN: Optional[str] = Field(
+        default=None,
+        description="Global Telegram Bot API Token for multi-tenant notifications",
+    )
+    TELEGRAM_BOT_USERNAME: str = Field(
+        default="S4AutomationsBot",
+        description="Telegram Bot Username (e.g. S4AutomationsBot)",
+    )
+
+    # Odoo ERP Integration Defaults
+    ODOO_URL: Optional[str] = Field(
+        default=None,
+        description="Default Odoo Server URL (e.g. https://mycompany.odoo.com)",
+    )
+    ODOO_DB: Optional[str] = Field(
+        default=None,
+        description="Default Odoo Database Name",
+    )
+    ODOO_USERNAME: Optional[str] = Field(
+        default=None,
+        description="Default Odoo Username / User Email",
+    )
+    ODOO_API_KEY: Optional[str] = Field(
+        default=None,
+        description="Default Odoo API Key or Password",
+    )
+
     # CORS Allowed Origins
     ALLOWED_ORIGINS: str = Field(
         default="https://aut.service4gh.com,https://autapi.service4gh.com,https://s4automations.service4gh.com,http://localhost:5173,http://localhost:3000,http://localhost:8000,http://127.0.0.1:5173,http://127.0.0.1:3000,http://127.0.0.1:8000",
@@ -204,6 +232,12 @@ class Settings(BaseSettings):
             "WHATSAPP_PHONE_NUMBER_ID": self.WHATSAPP_PHONE_NUMBER_ID or "",
             "WHATSAPP_ACCESS_TOKEN": mask(self.WHATSAPP_ACCESS_TOKEN or ""),
             "WHATSAPP_VERIFY_TOKEN": mask(self.WHATSAPP_VERIFY_TOKEN),
+            "TELEGRAM_BOT_TOKEN": mask(self.TELEGRAM_BOT_TOKEN or ""),
+            "TELEGRAM_BOT_USERNAME": self.TELEGRAM_BOT_USERNAME,
+            "ODOO_URL": self.ODOO_URL or "",
+            "ODOO_DB": self.ODOO_DB or "",
+            "ODOO_USERNAME": self.ODOO_USERNAME or "",
+            "ODOO_API_KEY": mask(self.ODOO_API_KEY or ""),
             "DATABASE_URL": mask(self.DATABASE_URL),
             "LINKEDIN_ACCESS_TOKEN": mask(self.LINKEDIN_ACCESS_TOKEN or ""),
             "LINKEDIN_AUTHOR_URN": self.LINKEDIN_AUTHOR_URN or "",

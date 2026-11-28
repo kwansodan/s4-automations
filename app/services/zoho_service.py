@@ -1848,6 +1848,43 @@ class ZohoBooksService:
         wait=wait_exponential(multiplier=1, min=2, max=10),
         retry=retry_if_exception_type((httpx.RequestError, httpx.HTTPStatusError)),
     )
+    async def attach_bill_document(
+        self,
+        bill_id: str,
+        file_bytes: bytes,
+        filename: str,
+    ) -> Dict[str, Any]:
+        """Uploads original vendor invoice document as an attachment to a Vendor Bill in Zoho Books."""
+        if not self.org_id or not bill_id:
+            raise ValueError("Zoho org_id and bill_id are required.")
+
+        access_token = await self.get_access_token()
+        headers = self._get_headers(access_token)
+        headers.pop("Content-Type", None)
+
+        url = f"{self.books_api_url}/bills/{bill_id}/attachment"
+        params = {"organization_id": self.org_id}
+        files = {"attachment": (filename, file_bytes)}
+
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            response = await client.post(url, headers=headers, params=params, files=files)
+            if response.status_code == 401:
+                access_token = await self.get_access_token(force_refresh=True)
+                headers = self._get_headers(access_token)
+                headers.pop("Content-Type", None)
+                response = await client.post(url, headers=headers, params=params, files=files)
+
+            response.raise_for_status()
+            data = response.json()
+            logger.info(f"Successfully attached document {filename} to Zoho Vendor Bill {bill_id}.")
+            return data
+
+    @retry(
+        reraise=True,
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=1, min=2, max=10),
+        retry=retry_if_exception_type((httpx.RequestError, httpx.HTTPStatusError)),
+    )
     async def fetch_account_transactions(
         self,
         account_id: str,
