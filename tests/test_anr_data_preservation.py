@@ -101,3 +101,19 @@ def test_api_list_clients_under_service_4_limited():
     assert "anr_group" in client_ids
     assert "opera_square" in client_ids
     assert "polaris" in client_ids
+
+
+def test_api_list_clients_under_service_4_limited_company_slug():
+    """Verify GET /api/clients returns all 3 sub-clients when organization_id is service_4_limited_company."""
+    token = AuthService._create_token(settings.AUTH_EMAIL, role="admin")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    res = client.get("/api/clients?organization_id=service_4_limited_company", headers=headers)
+    assert res.status_code == 200
+    data = res.json()
+    assert isinstance(data, list)
+
+    client_ids = [c["id"] for c in data]
+    assert "anr_group" in client_ids, "anr_group must be returned when org is service_4_limited_company"
+    assert "opera_square" in client_ids
+    assert "polaris" in client_ids

@@ -559,6 +559,14 @@ def init_db():
                 session.commit()
                 logger.info("Seeded sub-client: Polaris Capital & Advisory under Service 4 Limited Company.")
 
+            # Ensure ANR Group is explicitly linked to s4_org_id (Service 4 Limited Company subscriber organization)
+            anr_client = session.get(ClientOrganization, "anr_group")
+            if anr_client and anr_client.organization_id != s4_org_id:
+                logger.info(f"Aligning anr_group organization_id from '{anr_client.organization_id}' to active subscriber org '{s4_org_id}'")
+                anr_client.organization_id = s4_org_id
+                session.add(anr_client)
+                session.commit()
+
             # Purge any legacy synthetic client contacts, team members, and staged transactions
             from app.models.db_models import ClientContact, FirmTeamMember, StagedTransaction
             fake_contact_emails = [
