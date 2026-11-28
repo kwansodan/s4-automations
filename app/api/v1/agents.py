@@ -191,6 +191,21 @@ async def inbound_agent_email_webhook(
     attachments = list(raw_data.get("attachments")) if isinstance(raw_data.get("attachments"), list) else []
     attachments.extend(multipart_attachments)
 
+    raw_headers = raw_data.get("headers") or raw_data.get("Headers") or {}
+    normalized_headers: Dict[str, str] = {}
+    if isinstance(raw_headers, dict):
+        normalized_headers = {str(k).lower(): str(v) for k, v in raw_headers.items()}
+    elif isinstance(raw_headers, list):
+        for h in raw_headers:
+            if isinstance(h, dict):
+                k = h.get("Name") or h.get("name") or h.get("key")
+                v = h.get("Value") or h.get("value")
+                if k:
+                    normalized_headers[str(k).lower()] = str(v)
+    for rk, rv in request.headers.items():
+        if str(rk).lower() not in normalized_headers:
+            normalized_headers[str(rk).lower()] = str(rv)
+
     try:
         client, agent = AgentCommsService.resolve_agent_by_email(
             session=db,
@@ -213,9 +228,11 @@ async def inbound_agent_email_webhook(
         body_text=body_text,
         subject=subject,
         attachments=attachments,
+        headers=normalized_headers,
         send_external_reply=True,
     )
     return {"success": True, "status": "PROCESSED", **result}
+
 
 
 @router.get("/webhooks/whatsapp", summary="Meta WhatsApp Cloud API Global Webhook Verification")

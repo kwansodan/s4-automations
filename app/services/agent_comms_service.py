@@ -19,6 +19,7 @@ from app.models.db_models import (
 from app.services.client_knowledge_service import ClientKnowledgeService
 from app.services.mailjet_service import MailjetService
 from app.services.whatsapp_service import WhatsAppService, normalize_phone
+from app.services.audit_service import AuditService
 from app.utils.logging import get_logger
 
 logger = get_logger("agent_comms")
@@ -961,6 +962,74 @@ class AgentCommsService:
         }
 
     @classmethod
+    async def _dispatch_triage_reply(
+        cls,
+        session: Session,
+        client: ClientOrganization,
+        agent: Dict[str, Any],
+        sender_address: str,
+        channel: str,
+        reply_subject: str,
+        reply_body: str,
+        ai_metadata: Dict[str, Any],
+        send_external_reply: bool = True,
+    ) -> AgentMessage:
+        """Helper to create and dispatch an outbound triage reply via Email, Telegram, or WhatsApp."""
+        from app.services.agentic_brain_service import sanitize_no_em_dash
+
+        agent_name = str(agent.get("name") or "Accounting Agent")
+        agent_email = str(agent.get("agent_email") or "agent@service4gh.com")
+        clean_body = sanitize_no_em_dash(reply_body)
+
+        outbound_msg = AgentMessage(
+            client_id=client.id,
+            agent_id=agent.get("id"),
+            agent_name=agent_name,
+            channel=channel,
+            direction="OUTBOUND",
+            sender_address=agent_email,
+            recipient_address=sender_address,
+            subject=reply_subject,
+            body_text=clean_body,
+            ai_metadata=ai_metadata,
+        )
+        session.add(outbound_msg)
+        session.commit()
+
+        if send_external_reply:
+            if channel == "EMAIL" and "@" in sender_address:
+                html_reply = cls._format_email_reply_html(
+                    client_name=client.name,
+                    agent_name=agent_name,
+                    agent_email=agent_email,
+                    reply_text=clean_body,
+                )
+                await MailjetService.send_email(
+                    to_email=sender_address,
+                    subject=reply_subject,
+                    html_content=html_reply,
+                    text_content=clean_body,
+                )
+            elif channel == "TELEGRAM":
+                from app.services.telegram_service import TelegramService
+                tg = TelegramService()
+                await tg.send_message(chat_id=sender_address, text=clean_body)
+            elif channel == "WHATSAPP":
+                custom_cfg = client.custom_config or {}
+                wa_cfg = dict(custom_cfg.get("whatsapp_config") or {})
+                if agent.get("whatsapp_phone_number"):
+                    wa_cfg["whatsapp_phone_number"] = agent.get("whatsapp_phone_number")
+                if agent.get("whatsapp_phone_number_id"):
+                    wa_cfg["whatsapp_phone_number_id"] = agent.get("whatsapp_phone_number_id")
+                await WhatsAppService.send_message(
+                    to_phone=sender_address,
+                    message_text=clean_body,
+                    tenant_whatsapp_config=wa_cfg,
+                )
+
+        return outbound_msg
+
+    @classmethod
     async def process_inbound_agent_message(
         cls,
         session: Session,
@@ -972,16 +1041,20 @@ class AgentCommsService:
         body_text: str,
         subject: Optional[str] = None,
         attachments: Optional[List[Dict[str, Any]]] = None,
+        headers: Optional[Dict[str, Any]] = None,
         send_external_reply: bool = True,
     ) -> Dict[str, Any]:
         """
         Processes an inbound message (Email, WhatsApp, or In-App) directed to a specific Agent:
           1. Records the inbound AgentMessage.
-          2. Extracts & persists any new client-specific knowledge rules if the message teaches the agent.
-          3. Resolves/updates any matching open clarification request if the sender is answering a query.
-          4. Assembles live financial context (AR/AP/Bank transactions + client knowledge base).
-          5. Generates an intelligent response via Gemini AI (with rich data-grounded fallback).
-          6. Dispatches the reply via Email or WhatsApp and records the outbound AgentMessage.
+          2. Runs the EmailTriageService security shield (loop prevention, BEC detection, cloud drive share, missing attachments).
+          3. Evaluates sender trust tiers and enforces Zero-Trust protections.
+          4. Reroutes cross-domain documents (Option A: AR Handover).
+          5. Extracts & persists any new client-specific knowledge rules if the message teaches the agent.
+          6. Resolves/updates any matching open clarification request if the sender is answering a query.
+          7. Assembles live financial context (AR/AP/Bank transactions + client knowledge base).
+          8. Generates an intelligent response via Gemini AI (with rich data-grounded fallback).
+          9. Dispatches the reply via Email or WhatsApp and records the outbound AgentMessage.
         """
         cls.ensure_table(session)
         ClientKnowledgeService.ensure_table(session)
@@ -1039,27 +1112,291 @@ class AgentCommsService:
         session.add(inbound_msg)
         session.commit()
 
-        # Tier 4 (External / Unknown Domain) Policy Enforcement
-        if trust_tier == SenderDomainService.TIER_4_UNKNOWN:
-            # A. Unsolicited Spam / Cold Marketing: silently quarantine with ZERO outbound reply
-            if SenderDomainService.is_spam_or_marketing(subject or "", clean_body):
-                inbound_msg.ai_metadata["is_spam"] = True
-                inbound_msg.ai_metadata["action"] = "QUARANTINED_NO_REPLY"
-                flag_modified(inbound_msg, "ai_metadata")
-                session.add(inbound_msg)
-                session.commit()
-                logger.info(f"Quarantined unsolicited marketing/spam from {sender_address} with zero outbound reply.")
+        # 1c. Inbound Email Triage, Loop Prevention, and Security Shield
+        from app.services.email_triage_service import EmailTriageService, EmailTriageCategory
+        triage_res = EmailTriageService.classify_inbound_email(
+            sender=sender_address,
+            recipient=recipient_address,
+            subject=subject or "",
+            body_text=clean_body,
+            headers=headers,
+            attachments=attachments,
+        )
+        inbound_msg.ai_metadata["triage_category"] = triage_res.category.value
+        inbound_msg.ai_metadata["triage_metadata"] = triage_res.metadata
+        flag_modified(inbound_msg, "ai_metadata")
+        session.add(inbound_msg)
+        session.commit()
+
+        # A. Bounce / Out-of-Office Loop Prevention
+        if triage_res.category == EmailTriageCategory.BOUNCE_OR_AUTOREPLY:
+            inbound_msg.ai_metadata["suppressed_loop"] = True
+            inbound_msg.ai_metadata["action"] = "LOOP_PREVENTED"
+            flag_modified(inbound_msg, "ai_metadata")
+            session.add(inbound_msg)
+            session.commit()
+            AuditService.log(
+                client_id=client.id,
+                action="BOUNCE_LOOP_PREVENTED",
+                actor_email=sender_address,
+                details=triage_res.metadata,
+                source_type="agent_comms",
+                source_identifier=str(inbound_msg.id),
+            )
+            return {
+                "success": True,
+                "client_id": client.id,
+                "agent_id": agent_id,
+                "status": "SUPPRESSED_LOOP",
+                "message": "Automated system autoreply or mail delivery bounce suppressed to prevent runaway mail loops.",
+                "reply_text": "",
+            }
+
+        # B. Critical Business Email Compromise (BEC) Fraud Shield
+        if triage_res.category == EmailTriageCategory.VENDOR_BANK_CHANGE_REQUEST:
+            inbound_msg.ai_metadata["is_bec_risk"] = True
+            inbound_msg.ai_metadata["action"] = "BEC_FRAUD_ALERT_DISPATCHED"
+            flag_modified(inbound_msg, "ai_metadata")
+            session.add(inbound_msg)
+            session.commit()
+            AuditService.log(
+                client_id=client.id,
+                action="CRITICAL_FRAUD_ALERT_BEC",
+                actor_email=sender_address,
+                details={
+                    "sender": sender_address,
+                    "matched_patterns": triage_res.metadata.get("matched_patterns"),
+                    "preview": clean_body[:250],
+                },
+                source_type="agent_comms",
+                source_identifier=str(inbound_msg.id),
+            )
+            from app.services.telegram_service import TelegramService
+            tg = TelegramService()
+            tg_cfg = (client.custom_config or {}).get("telegram_config") or {}
+            chat_id = tg_cfg.get("default_chat_id") or tg_cfg.get("chat_id")
+            if chat_id:
+                vendor_display = tier_meta.get("vendor_name") or sender_address
+                await tg.send_bec_fraud_alert(
+                    chat_id=chat_id,
+                    client_name=client.name,
+                    vendor_name=vendor_display,
+                    sender_email=sender_address,
+                    requested_changes=clean_body[:300],
+                )
+            reply_sub = (
+                f"Re: {subject} [Urgent: Banking Security Notice]"
+                if subject and not subject.lower().startswith("re:")
+                else f"Re: {subject}" if subject else f"Banking Security Notice for {client.name}"
+            )
+            reply_body = (
+                "Security Notice: Banking and Payout Information Modification Notice\n\n"
+                "Dear Sender,\n\n"
+                "We received a request regarding updating banking details, account numbers, or Mobile Money payout information.\n\n"
+                "For audit and banking security, vendor payment destination modifications cannot be accepted or processed via email. "
+                "Our controller will contact your authorized representative via registered phone channels to execute dual-factor verification.\n\n"
+                "If this was submitted in error, please disregard this notice."
+            )
+            await cls._dispatch_triage_reply(
+                session=session,
+                client=client,
+                agent=agent,
+                sender_address=sender_address,
+                channel=norm_channel,
+                reply_subject=reply_sub,
+                reply_body=reply_body,
+                ai_metadata={"blocked_bec_risk": True, "triage_category": "VENDOR_BANK_CHANGE_REQUEST"},
+                send_external_reply=send_external_reply,
+            )
+            return {
+                "success": True,
+                "client_id": client.id,
+                "agent_id": agent_id,
+                "status": "BEC_FRAUD_BLOCKED",
+                "message": "Business Email Compromise attempt blocked. Critical fraud alert sent to Controller.",
+                "reply_text": reply_body,
+            }
+
+        # C. Service Security Code / OTP Forwarding
+        if triage_res.category == EmailTriageCategory.SERVICE_SECURITY_CODE:
+            inbound_msg.ai_metadata["action"] = "SECURITY_CODE_FORWARDED"
+            inbound_msg.ai_metadata["security_code"] = triage_res.metadata.get("code")
+            flag_modified(inbound_msg, "ai_metadata")
+            session.add(inbound_msg)
+            session.commit()
+            AuditService.log(
+                client_id=client.id,
+                action="SECURITY_CODE_RECEIVED",
+                actor_email=sender_address,
+                details=triage_res.metadata,
+                source_type="agent_comms",
+                source_identifier=str(inbound_msg.id),
+            )
+            from app.services.telegram_service import TelegramService
+            tg = TelegramService()
+            tg_cfg = (client.custom_config or {}).get("telegram_config") or {}
+            chat_id = tg_cfg.get("default_chat_id") or tg_cfg.get("chat_id")
+            if chat_id:
+                await tg.send_security_code_alert(
+                    chat_id=chat_id,
+                    client_name=client.name,
+                    service_name=triage_res.metadata.get("service_name", "Service Verification"),
+                    code=triage_res.metadata.get("code", ""),
+                    sender=sender_address,
+                )
+            return {
+                "success": True,
+                "client_id": client.id,
+                "agent_id": agent_id,
+                "status": "SECURITY_CODE_FORWARDED",
+                "code": triage_res.metadata.get("code"),
+                "service_name": triage_res.metadata.get("service_name"),
+                "reply_text": "",
+            }
+
+        # D. Cloud Storage Repository Share Invite
+        if triage_res.category == EmailTriageCategory.CLOUD_DRIVE_INVITE:
+            inbound_msg.ai_metadata["action"] = "CLOUD_DRIVE_RECORDED"
+            inbound_msg.ai_metadata["cloud_drive"] = triage_res.metadata
+            flag_modified(inbound_msg, "ai_metadata")
+            session.add(inbound_msg)
+            session.commit()
+            AuditService.log(
+                client_id=client.id,
+                action="CLOUD_DRIVE_SHARED",
+                actor_email=sender_address,
+                details=triage_res.metadata,
+                source_type="agent_comms",
+                source_identifier=str(inbound_msg.id),
+            )
+            from app.services.telegram_service import TelegramService
+            tg = TelegramService()
+            tg_cfg = (client.custom_config or {}).get("telegram_config") or {}
+            chat_id = tg_cfg.get("default_chat_id") or tg_cfg.get("chat_id")
+            if chat_id:
+                await tg.send_cloud_drive_share_alert(
+                    chat_id=chat_id,
+                    client_name=client.name,
+                    inviter=sender_address,
+                    folder_name=triage_res.metadata.get("provider", "Cloud Storage"),
+                    drive_url=triage_res.metadata.get("primary_url", ""),
+                    provider=triage_res.metadata.get("provider", "Cloud Storage"),
+                )
+            if triage_res.suppress_reply:
                 return {
                     "success": True,
                     "client_id": client.id,
                     "agent_id": agent_id,
-                    "status": "QUARANTINED_SPAM",
-                    "message": "Message identified as unsolicited spam/marketing and silently quarantined.",
+                    "status": "CLOUD_DRIVE_INTAKE_RECORDED",
+                    "provider": triage_res.metadata.get("provider"),
                     "reply_text": "",
                 }
+            reply_sub = (
+                f"Re: {subject} [Cloud Storage Receipt]"
+                if subject and not subject.lower().startswith("re:")
+                else f"Re: {subject}" if subject else f"Cloud Storage Receipt for {client.name}"
+            )
+            reply_body = (
+                "Receipt Notice: Shared Cloud Repository Received\n\n"
+                "Dear Sender,\n\n"
+                f"We have received your invitation to the shared {triage_res.metadata.get('provider', 'cloud storage')} repository. "
+                "Our finance operations team has been notified to review the shared files.\n\n"
+                "Tip: For instant automated intake and immediate booking, you may also email PDF, JPG, or PNG invoice files directly as attachments to this email address."
+            )
+            await cls._dispatch_triage_reply(
+                session=session,
+                client=client,
+                agent=agent,
+                sender_address=sender_address,
+                channel=norm_channel,
+                reply_subject=reply_sub,
+                reply_body=reply_body,
+                ai_metadata={"cloud_drive_ack": True, "triage_category": "CLOUD_DRIVE_INVITE"},
+                send_external_reply=send_external_reply,
+            )
+            return {
+                "success": True,
+                "client_id": client.id,
+                "agent_id": agent_id,
+                "status": "CLOUD_DRIVE_ACKNOWLEDGED",
+                "reply_text": reply_body,
+            }
 
-            # B. Financial / Payment Inquiry: Zero-Trust Denial
-            if SenderDomainService.is_financial_balance_or_payment_query(clean_body):
+        # E. Missing Invoice Attachment Nudge
+        if triage_res.category == EmailTriageCategory.VENDOR_MISSING_ATTACHMENT:
+            inbound_msg.ai_metadata["action"] = "MISSING_ATTACHMENT_NUDGE"
+            flag_modified(inbound_msg, "ai_metadata")
+            session.add(inbound_msg)
+            session.commit()
+            AuditService.log(
+                client_id=client.id,
+                action="MISSING_ATTACHMENT_NUDGE",
+                actor_email=sender_address,
+                details=triage_res.metadata,
+                source_type="agent_comms",
+                source_identifier=str(inbound_msg.id),
+            )
+            reply_sub = (
+                f"Re: {subject} [Missing Attachment Notice]"
+                if subject and not subject.lower().startswith("re:")
+                else f"Re: {subject}" if subject else f"Missing Attachment Notice for {client.name}"
+            )
+            reply_body = (
+                "Attention: Missing Document Attachment\n\n"
+                "Dear Sender,\n\n"
+                "We received your email regarding invoice submission, but no document attachment was detected.\n\n"
+                "Please reply to this email with your invoice attached in PDF, JPG, or PNG format so our AP system can process it immediately."
+            )
+            await cls._dispatch_triage_reply(
+                session=session,
+                client=client,
+                agent=agent,
+                sender_address=sender_address,
+                channel=norm_channel,
+                reply_subject=reply_sub,
+                reply_body=reply_body,
+                ai_metadata={"missing_attachment_nudge": True, "triage_category": "VENDOR_MISSING_ATTACHMENT"},
+                send_external_reply=send_external_reply,
+            )
+            return {
+                "success": True,
+                "client_id": client.id,
+                "agent_id": agent_id,
+                "status": "MISSING_ATTACHMENT_NUDGE",
+                "reply_text": reply_body,
+            }
+
+        # F. Unsolicited Spam & Cold Outreach (silently quarantined with ZERO outbound reply)
+        if (
+            triage_res.category == EmailTriageCategory.SPAM_OR_PHISHING
+            or (trust_tier == SenderDomainService.TIER_4_UNKNOWN and SenderDomainService.is_spam_or_marketing(subject or "", clean_body))
+        ):
+            inbound_msg.ai_metadata["is_spam"] = True
+            inbound_msg.ai_metadata["action"] = "QUARANTINED_NO_REPLY"
+            flag_modified(inbound_msg, "ai_metadata")
+            session.add(inbound_msg)
+            session.commit()
+            AuditService.log(
+                client_id=client.id,
+                action="SPAM_QUARANTINED",
+                actor_email=sender_address,
+                details={"subject": subject, "sender": sender_address},
+                source_type="agent_comms",
+                source_identifier=str(inbound_msg.id),
+            )
+            logger.info(f"Quarantined unsolicited marketing/spam from {sender_address} with zero outbound reply.")
+            return {
+                "success": True,
+                "client_id": client.id,
+                "agent_id": agent_id,
+                "status": "QUARANTINED_SPAM",
+                "message": "Message identified as unsolicited spam/marketing and silently quarantined.",
+                "reply_text": "",
+            }
+
+        # G. Tier 4 (External / Unknown Domain) Zero-Trust Financial Inquiry Denial
+        if trust_tier == SenderDomainService.TIER_4_UNKNOWN:
+            if SenderDomainService.is_financial_balance_or_payment_query(clean_body) or triage_res.category == EmailTriageCategory.VENDOR_PAYMENT_INQUIRY:
                 return await cls.send_zero_trust_disclosure_denial(
                     session=session,
                     client=client,
@@ -1070,6 +1407,7 @@ class AgentCommsService:
                     inbound_msg=inbound_msg,
                     send_external_reply=send_external_reply,
                 )
+
 
         # 1c. Cross-Domain Routing (Option A: Automatic Handover of Customer Delivery Notes / Slips)
         if section in ("F_AP", "AP"):

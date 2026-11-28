@@ -144,3 +144,81 @@ class TelegramService:
             resp = await client.post(url, json={"url": webhook_url})
             resp.raise_for_status()
             return resp.json()
+
+    async def send_cloud_drive_share_alert(
+        self,
+        chat_id: str or int,
+        client_name: str,
+        inviter: str,
+        folder_name: str,
+        drive_url: str,
+        provider: str = "Cloud Storage",
+    ) -> Dict[str, Any]:
+        """Dispatches an operational card when a cloud drive sharing link is received."""
+        card_lines = [
+            f"<b>F-AP Agent: {provider} Repository Shared</b>",
+            "",
+            f"<b>Client:</b> {client_name}",
+            f"<b>Inviter / Sender:</b> {inviter or 'External Partner'}",
+            f"<b>Folder / Item:</b> {folder_name or provider}",
+        ]
+        if drive_url:
+            card_lines.append(f"<b>Link:</b> {drive_url}")
+        card_lines.append(
+            "\n<i>Action: Review the shared repository link to verify if it contains vendor bills for intake.</i>"
+        )
+        text = "\n".join(card_lines)
+        reply_markup = None
+        if drive_url:
+            reply_markup = {
+                "inline_keyboard": [[{"text": f"Open {provider} Link", "url": drive_url}]]
+            }
+        return await self.send_message(chat_id=chat_id, text=text, reply_markup=reply_markup)
+
+    async def send_bec_fraud_alert(
+        self,
+        chat_id: str or int,
+        client_name: str,
+        vendor_name: str,
+        sender_email: str,
+        requested_changes: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Dispatches a critical security warning when an unauthorized bank alteration attempt is detected."""
+        card_lines = [
+            "<b>CRITICAL FRAUD WARNING: Business Email Compromise (BEC)</b>",
+            "",
+            f"<b>Client:</b> {client_name}",
+            f"<b>Purported Vendor:</b> {vendor_name or 'Unverified Sender'}",
+            f"<b>Sender Email:</b> {sender_email}",
+        ]
+        if requested_changes:
+            card_lines.append(f"<b>Requested Details:</b> {requested_changes}")
+        card_lines.extend([
+            "",
+            "<b>Automated Defense:</b> Vendor records were NOT modified.",
+            "<b>Action Required:</b> Perform out-of-band voice verification with the vendor's authorized CFO or controller using phone numbers registered in your ERP master before approving any payment alterations.",
+        ])
+        text = "\n".join(card_lines)
+        return await self.send_message(chat_id=chat_id, text=text)
+
+    async def send_security_code_alert(
+        self,
+        chat_id: str or int,
+        client_name: str,
+        service_name: str,
+        code: str,
+        sender: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Dispatches a 2FA / OTP verification code card to the client admin channel."""
+        card_lines = [
+            f"<b>Security Code Received: {service_name}</b>",
+            "",
+            f"<b>Client:</b> {client_name}",
+            f"<b>Verification Code:</b> <code>{code}</code>",
+        ]
+        if sender:
+            card_lines.append(f"<b>From:</b> {sender}")
+        card_lines.append("\n<i>This single-use code was received at your agent email address.</i>")
+        text = "\n".join(card_lines)
+        return await self.send_message(chat_id=chat_id, text=text)
+
