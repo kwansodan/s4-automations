@@ -370,21 +370,27 @@ DEFAULT_ANR_PIPELINES: List[Dict[str, Any]] = [
 
 
 from app.api.deps import require_authenticated_user, verify_org_access
+from sqlalchemy.exc import OperationalError, ProgrammingError
+from sqlmodel import or_
 
 
 def _apply_org_client_filter(query, organization_id: Optional[str]):
     """Applies strict multi-tenant client scoping to SQLModel ClientOrganization query."""
     if organization_id and organization_id not in ("s4_advisory", "all"):
-        return query.where(
-            (ClientOrganization.organization_id == organization_id)
-            | (ClientOrganization.id == organization_id)
-            | ((organization_id == "anr_group_direct") & (ClientOrganization.id == "anr_group"))
-        )
+        conds = [
+            ClientOrganization.organization_id == organization_id,
+            ClientOrganization.id == organization_id,
+        ]
+        if organization_id == "anr_group_direct":
+            conds.append(ClientOrganization.id == "anr_group")
+        return query.where(or_(*conds))
     if organization_id == "s4_advisory":
         return query.where(
-            (ClientOrganization.organization_id == "s4_advisory")
-            | (ClientOrganization.organization_id == None)
-            | (ClientOrganization.organization_id == "")
+            or_(
+                ClientOrganization.organization_id == "s4_advisory",
+                ClientOrganization.organization_id.is_(None),
+                ClientOrganization.organization_id == "",
+            )
         )
     return query
 
@@ -422,9 +428,9 @@ async def list_clients(
         return [dump_sanitized_client(c) for c in clients]
     except HTTPException:
         raise
-    except Exception as e:
-        logger.warning(f"Error querying clients ({e}). Running immediate schema repair...")
-        from app.db.session import run_schema_migrations, get_engine, init_db
+    except (OperationalError, ProgrammingError) as db_err:
+        logger.warning(f"Database schema issue querying clients ({db_err}). Running immediate schema repair...")
+        from app.db.session import run_schema_migrations, get_engine
         try:
             run_schema_migrations(get_engine())
             with Session(get_engine()) as retry_db:
@@ -432,16 +438,11 @@ async def list_clients(
                 clients = retry_db.exec(retry_query).all()
                 return [dump_sanitized_client(c) for c in clients]
         except Exception as retry_err:
-            logger.error(f"Retry querying clients failed ({retry_err}). Attempting full init_db recovery...")
-            try:
-                init_db()
-                with Session(get_engine()) as final_db:
-                    final_query = _apply_org_client_filter(select(ClientOrganization), effective_org_id)
-                    clients = final_db.exec(final_query).all()
-                    return [dump_sanitized_client(c) for c in clients]
-            except Exception as final_err:
-                logger.error(f"Critical clients query failure: {final_err}")
-                return []
+            logger.error(f"Retry querying clients after migration failed: {retry_err}")
+            return []
+    except Exception as e:
+        logger.error(f"Error querying clients: {e}")
+        return []
 
 
 

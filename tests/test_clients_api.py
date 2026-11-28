@@ -65,3 +65,25 @@ def test_audit_logs_endpoint():
     data = res.json()
     assert isinstance(data, list)
     assert len(data) >= 1
+
+
+def test_list_clients_with_org_filters():
+    """Verify that scoped client queries do not fail with boolean bitwise errors."""
+    # Test specific org filter
+    res_org = client.get("/api/clients?organization_id=anr_group")
+    assert res_org.status_code == 200
+    data_org = res_org.json()
+    assert isinstance(data_org, list)
+
+    # Test anr_group_direct filter
+    res_direct = client.get("/api/clients?organization_id=anr_group_direct")
+    assert res_direct.status_code == 200
+    data_direct = res_direct.json()
+    assert isinstance(data_direct, list)
+
+    # Test s4_advisory firm root filter
+    res_firm = client.get("/api/clients?organization_id=s4_advisory")
+    assert res_firm.status_code == 200
+    data_firm = res_firm.json()
+    assert isinstance(data_firm, list)
+

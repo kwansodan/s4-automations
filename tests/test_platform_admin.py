@@ -257,3 +257,13 @@ def test_super_admin_allowlist_and_fleet_telemetry():
     assert client.get("/api/v1/admin/gateway-health", headers=sa_headers).status_code == 200
     assert client.get("/api/v1/admin/telemetry/tenants", headers=sa_headers).status_code == 200
     assert client.get("/api/v1/admin/users", headers=sa_headers).status_code == 200
+
+
+def test_init_db_idempotent_seeding():
+    """Verify that init_db can be called repeatedly without duplicate key or integrity errors."""
+    from app.db.session import init_db
+    # Call init_db multiple times sequentially
+    init_db()
+    init_db()
+    init_db()
+

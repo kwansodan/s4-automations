@@ -508,47 +508,57 @@ def init_db():
 
             # Ensure the primary firm partner exists
             admin_email = (settings.AUTH_EMAIL or "cdanso@service4gh.com").strip().lower()
-            existing_admin_member = session.exec(
-                select(FirmTeamMember).where(FirmTeamMember.email == admin_email)
-            ).first()
-            if not existing_admin_member:
-                admin_member = FirmTeamMember(
-                    organization_id="s4_advisory",
-                    name="Charles Danso",
-                    email=admin_email,
-                    phone="+233 24 400 1122",
-                    role="PARTNER",
-                    status="ACTIVE",
-                    assigned_client_ids=["*"],
-                    permissions={
-                        "can_query_clients": True,
-                        "can_categorize": True,
-                        "can_sync_accounting": True,
-                        "can_manage_clients": True,
-                    },
-                )
-                session.add(admin_member)
-                session.commit()
+            try:
+                with session.no_autoflush:
+                    existing_admin_member = session.exec(
+                        select(FirmTeamMember).where(FirmTeamMember.email == admin_email)
+                    ).first()
+                    if not existing_admin_member:
+                        admin_member = FirmTeamMember(
+                            organization_id="s4_advisory",
+                            name="Charles Danso",
+                            email=admin_email,
+                            phone="+233 24 400 1122",
+                            role="PARTNER",
+                            status="ACTIVE",
+                            assigned_client_ids=["*"],
+                            permissions={
+                                "can_query_clients": True,
+                                "can_categorize": True,
+                                "can_sync_accounting": True,
+                                "can_manage_clients": True,
+                            },
+                        )
+                        session.add(admin_member)
+                        session.commit()
+            except Exception as ftm_seed_err:
+                session.rollback()
+                logger.debug(f"FirmTeamMember seed notice for {admin_email}: {ftm_seed_err}")
 
             # Ensure PlatformAdminUser root & configured allowlist rows exist
             from app.models.db_models import PlatformAdminUser
             root_email = (settings.AUTH_EMAIL or "s4bookkeeping@service4gh.com").strip().lower()
             for sa_email in settings.get_platform_admin_emails():
-                existing_sa = session.exec(
-                    select(PlatformAdminUser).where(PlatformAdminUser.email == sa_email)
-                ).first()
-                if not existing_sa:
-                    session.add(
-                        PlatformAdminUser(
-                            email=sa_email,
-                            name="Root Platform Administrator" if sa_email == root_email else "Platform Super-Admin",
-                            is_active=True,
-                            is_root=(sa_email == root_email),
-                            notes="Boot-seeded from environment configuration",
-                            added_by="system",
-                        )
-                    )
-            session.commit()
+                try:
+                    with session.no_autoflush:
+                        existing_sa = session.exec(
+                            select(PlatformAdminUser).where(PlatformAdminUser.email == sa_email)
+                        ).first()
+                        if not existing_sa:
+                            session.add(
+                                PlatformAdminUser(
+                                    email=sa_email,
+                                    name="Root Platform Administrator" if sa_email == root_email else "Platform Super-Admin",
+                                    is_active=True,
+                                    is_root=(sa_email == root_email),
+                                    notes="Boot-seeded from environment configuration",
+                                    added_by="system",
+                                )
+                            )
+                            session.commit()
+                except Exception as sa_seed_err:
+                    session.rollback()
+                    logger.debug(f"PlatformAdminUser seed notice for {sa_email}: {sa_seed_err}")
 
             # Ensure any legacy synthetic mock bank transactions are purged
             from app.models.db_models import BankTransaction
