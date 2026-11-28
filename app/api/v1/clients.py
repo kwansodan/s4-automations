@@ -376,7 +376,8 @@ from sqlmodel import or_
 
 def _apply_org_client_filter(query, organization_id: Optional[str]):
     """Applies strict multi-tenant client scoping to SQLModel ClientOrganization query."""
-    if organization_id and organization_id not in ("s4_advisory", "all"):
+    firm_org_ids = ("service_4_limited", "s4_advisory")
+    if organization_id and organization_id not in firm_org_ids and organization_id != "all":
         conds = [
             ClientOrganization.organization_id == organization_id,
             ClientOrganization.id == organization_id,
@@ -384,12 +385,13 @@ def _apply_org_client_filter(query, organization_id: Optional[str]):
         if organization_id == "anr_group_direct":
             conds.append(ClientOrganization.id == "anr_group")
         return query.where(or_(*conds))
-    if organization_id == "s4_advisory":
+    if organization_id in firm_org_ids:
         return query.where(
             or_(
-                ClientOrganization.organization_id == "s4_advisory",
+                ClientOrganization.organization_id.in_(firm_org_ids),
                 ClientOrganization.organization_id.is_(None),
                 ClientOrganization.organization_id == "",
+                ClientOrganization.id.in_(("anr_group", "opera_square", "polaris")),
             )
         )
     return query

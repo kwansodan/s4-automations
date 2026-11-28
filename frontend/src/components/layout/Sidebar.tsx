@@ -200,12 +200,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, setIsMobileOpen 
             {!isCollapsed && (
               <div className="min-w-0">
                 <span className="text-xs font-bold text-slate-900 tracking-tight block truncate group-hover:text-[#0284C7] transition-colors">
-                  {isIndividualBusiness
-                    ? (activeOrganization?.name?.split('(')[0].trim() || 'ANR Group')
-                    : 'S4 Automations'}
+                  S4 Automations
                 </span>
                 <span className="text-[10px] font-mono block truncate text-slate-500">
-                  {isIndividualBusiness ? 'Direct Business' : 'Accounting Practice'}
+                  Accounting Platform
                 </span>
               </div>
             )}

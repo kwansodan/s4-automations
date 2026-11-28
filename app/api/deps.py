@@ -234,12 +234,18 @@ def verify_org_access(
 
 def _client_matches_org(client: Any, org_id: str) -> bool:
     """Checks whether a ClientOrganization record belongs to the target organization."""
-    c_org = client.organization_id or "s4_advisory"
-    if org_id == "s4_advisory":
-        return c_org in ("s4_advisory", "", None)
+    c_org = client.organization_id or "service_4_limited"
+    firm_org_ids = ("service_4_limited", "s4_advisory")
+    if org_id in firm_org_ids:
+        return (
+            c_org in firm_org_ids
+            or c_org in ("", None)
+            or client.id in ("anr_group", "opera_square", "polaris")
+        )
     if org_id == "anr_group_direct" and client.id == "anr_group":
         return True
     return c_org == org_id or client.id == org_id
+
 
 
 def verify_client_access(

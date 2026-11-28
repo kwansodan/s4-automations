@@ -367,6 +367,9 @@ def init_db():
                         logger.info(f"Auto-migrating client '{db_client.id}' zoho_org_id to '{target_org}'...")
                         db_client.zoho_org_id = target_org
                         needs_update = True
+                    if db_client.organization_id in ("s4_advisory", "anr_group_direct", None, ""):
+                        db_client.organization_id = "service_4_limited"
+                        needs_update = True
                 elif db_client.zoho_org_id == "782910482":
                     logger.info(f"Auto-migrating client '{db_client.id}' legacy dummy org ID 782910482 to dynamic ZOHO_ORG_ID: '{settings.ZOHO_ORG_ID}'...")
                     db_client.zoho_org_id = settings.ZOHO_ORG_ID or None
@@ -377,60 +380,184 @@ def init_db():
 
             session.commit()
 
-            # Seed Default Organizations (Accounting Firm & Direct Business) if empty
+            # Seed & Migrate Canonical Subscriber Organization: Service 4 Limited Company
             from app.models.db_models import Organization, UserOrganizationMembership
 
-            existing_org = session.exec(select(Organization)).first()
-            if not existing_org:
-                logger.info("Seeding default dual-mode SaaS organizations...")
-                default_orgs = [
-                    Organization(
-                        id="s4_advisory",
-                        name="S4 Accounting & Advisory Partners",
+            admin_email = settings.AUTH_EMAIL.strip().lower()
+
+            # 1. Ensure Service 4 Limited Company subscriber organization exists
+            s4_limited_org = session.get(Organization, "service_4_limited")
+            if not s4_limited_org:
+                named_org = session.exec(
+                    select(Organization).where(Organization.name == "Service 4 Limited Company")
+                ).first()
+                if named_org:
+                    s4_limited_org = named_org
+                else:
+                    s4_limited_org = Organization(
+                        id="service_4_limited",
+                        name="Service 4 Limited Company",
                         org_type="ACCOUNTING_FIRM",
                         plan_tier="firm_scale",
                         max_clients=50,
-                        industry="Chartered Accounting & Audit Practice",
+                        industry="Accounting Practice & Advisory",
                         icon="🏛️",
-                        contact_email=settings.AUTH_EMAIL,
-                    ),
-                    Organization(
-                        id="anr_group_direct",
-                        name="ANR Group (Commercial Laundry)",
-                        org_type="INDIVIDUAL_BUSINESS",
-                        plan_tier="pro",
-                        max_clients=1,
-                        industry="Commercial Hospitality & Laundry Services",
-                        icon="🧺",
-                        contact_email="cfo@anrgroup.com",
-                    ),
-                ]
-                for org in default_orgs:
-                    session.add(org)
+                        contact_email=admin_email,
+                    )
+                    session.add(s4_limited_org)
+                    session.commit()
+                    logger.info("Provisioned canonical subscriber organization: Service 4 Limited Company.")
+
+            s4_org_id = s4_limited_org.id if s4_limited_org else "service_4_limited"
+
+            # 2. Purge obsolete placeholder anr_group_direct organization and its memberships
+            # (ANR Group is a sub-client under Service 4 Limited Company, not a subscriber organization)
+            anr_direct = session.get(Organization, "anr_group_direct")
+            if anr_direct:
+                session.delete(anr_direct)
+                session.commit()
+                logger.info("Purged obsolete 'anr_group_direct' organization record.")
+
+            direct_memberships = session.exec(
+                select(UserOrganizationMembership).where(
+                    UserOrganizationMembership.organization_id == "anr_group_direct"
+                )
+            ).all()
+            for dm in direct_memberships:
+                session.delete(dm)
+            if direct_memberships:
                 session.commit()
 
-                # Seed primary membership for admin
-                admin_email = settings.AUTH_EMAIL.strip().lower()
+            # Cleanup legacy s4_advisory placeholder organization if Service 4 Limited exists
+            legacy_s4 = session.get(Organization, "s4_advisory")
+            if legacy_s4 and s4_limited_org and s4_limited_org.id != "s4_advisory":
+                session.delete(legacy_s4)
+                legacy_mems = session.exec(
+                    select(UserOrganizationMembership).where(
+                        UserOrganizationMembership.organization_id == "s4_advisory"
+                    )
+                ).all()
+                for lm in legacy_mems:
+                    session.delete(lm)
+                session.commit()
+                logger.info("Cleaned up legacy 's4_advisory' placeholder organization.")
+
+            # 3. Ensure cdanso@service4gh.com has primary OWNER membership in Service 4 Limited Company
+            s4_mem = session.exec(
+                select(UserOrganizationMembership).where(
+                    UserOrganizationMembership.user_email == admin_email,
+                    UserOrganizationMembership.organization_id == s4_org_id,
+                )
+            ).first()
+            if not s4_mem:
                 session.add(
                     UserOrganizationMembership(
                         user_email=admin_email,
-                        organization_id="s4_advisory",
+                        organization_id=s4_org_id,
                         role="OWNER",
                         title="Managing Partner",
                         is_primary=True,
                     )
                 )
+                session.commit()
+            elif not s4_mem.is_primary:
+                s4_mem.is_primary = True
+                session.add(s4_mem)
+                session.commit()
+
+            # 4. Ensure sub-clients Opera Square and Polaris exist under Service 4 Limited Company
+            # (ANR Group already exists with all its data, slips, and pipelines intact)
+            real_root_folder = (settings.CONTROL_SHEETS_FOLDER_ID or "").strip()
+
+            existing_opera = session.get(ClientOrganization, "opera_square")
+            if not existing_opera:
                 session.add(
-                    UserOrganizationMembership(
-                        user_email=admin_email,
-                        organization_id="anr_group_direct",
-                        role="ADMIN",
-                        title="Advisory Partner / CFO",
-                        is_primary=False,
+                    ClientOrganization(
+                        id="opera_square",
+                        organization_id=s4_org_id,
+                        name="Opera Square",
+                        industry="Commercial Retail & Property Management",
+                        icon="🏬",
+                        status="live",
+                        status_text="Production Live",
+                        accounting_software="zoho_books",
+                        description="Commercial retail POS sales invoices, tenant rent collection, and store receipts.",
+                        source_type="google_drive",
+                        active_integrations=["Google Drive", "Gemini Vision 3.6", "Zoho Books", "Inngest"],
+                        pipelines=[
+                            {
+                                "id": "pipe_opera_pos_sales",
+                                "name": "Retail POS Sales Invoices",
+                                "section": "AR",
+                                "entity_type": "ar_sales_invoice",
+                                "source_type": "google_drive",
+                                "source_identifier": real_root_folder,
+                                "schedule": "Daily @ 19:00 UTC",
+                                "human_instructions": "Extract retail store sales slips, customer names, items, quantities, VAT, and gross totals.",
+                                "auto_post_draft": False,
+                                "active": True,
+                                "is_active": True,
+                            },
+                            {
+                                "id": "pipe_opera_tenant_rent",
+                                "name": "Commercial Tenant Rent Slips",
+                                "section": "AR",
+                                "entity_type": "ar_sales_invoice",
+                                "source_type": "email",
+                                "source_identifier": "rent@operasquare.com",
+                                "schedule": "Monthly on 1st",
+                                "auto_post_draft": False,
+                                "active": True,
+                                "is_active": True,
+                            },
+                        ],
+                        blueprints=[
+                            {"title": "POS Vision Extraction", "desc": "Gemini 3.6 structured extraction", "status": "active"},
+                            {"title": "Sales Ledger Staging", "desc": "Staging into StagedTransaction table", "status": "active"},
+                        ],
                     )
                 )
                 session.commit()
-                logger.info("Successfully seeded dual-mode SaaS organizations and memberships.")
+                logger.info("Seeded sub-client: Opera Square under Service 4 Limited Company.")
+
+            existing_polaris = session.get(ClientOrganization, "polaris")
+            if not existing_polaris:
+                session.add(
+                    ClientOrganization(
+                        id="polaris",
+                        organization_id=s4_org_id,
+                        name="Polaris Capital & Advisory",
+                        industry="Asset Management & Financial Advisory",
+                        icon="📊",
+                        status="live",
+                        status_text="Production Live",
+                        accounting_software="zoho_books",
+                        description="Bank statement OCR and feeds, AI transaction categorization, and general ledger reconciliation.",
+                        source_type="bank_feed",
+                        active_integrations=["Bank Feeds", "Gemini Vision 3.6", "Zoho Books", "Inngest"],
+                        pipelines=[
+                            {
+                                "id": "pipe_polaris_bank_statements",
+                                "name": "Bank Statement Ingestion & Recon",
+                                "section": "BANKING",
+                                "entity_type": "bank_statement",
+                                "source_type": "bank_feed",
+                                "source_identifier": "bank_statements/polaris",
+                                "schedule": "Daily @ 06:00 UTC",
+                                "human_instructions": "Extract bank statement lines, values, dates, counterparty descriptions, and match against Chart of Accounts.",
+                                "auto_post_draft": False,
+                                "active": True,
+                                "is_active": True,
+                            },
+                        ],
+                        blueprints=[
+                            {"title": "Bank Feed Parsing", "desc": "PDF/CSV bank feed ingestion", "status": "active"},
+                            {"title": "AI Chart of Accounts Matching", "desc": "Autonomous GL account classification", "status": "active"},
+                        ],
+                    )
+                )
+                session.commit()
+                logger.info("Seeded sub-client: Polaris Capital & Advisory under Service 4 Limited Company.")
 
             # Purge any legacy synthetic client contacts, team members, and staged transactions
             from app.models.db_models import ClientContact, FirmTeamMember, StagedTransaction
