@@ -49,6 +49,7 @@ import {
   ShieldAlert,
   Paperclip,
   Send,
+  ArrowRightLeft,
 } from 'lucide-react';
 import type { SlipPreviewItem } from '../../../types/client';
 import { PurgeIngestedFileModal } from '../../modals/PurgeIngestedFileModal';
@@ -2088,6 +2089,54 @@ export const ClientApTab: React.FC = () => {
                     )}
                   </div>
                 )}
+              </div>
+
+              {/* Institutional Domain Intelligence & Cross-Routing Cards */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className="bg-white border border-slate-200/80 rounded-xl p-3.5 flex items-start gap-3 shadow-xs">
+                  <div className="p-2 rounded-lg bg-indigo-50 text-indigo-600 shrink-0">
+                    <ArrowRightLeft className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <div className="text-[11px] font-bold text-slate-800 uppercase tracking-wide flex items-center gap-1.5">
+                      <span>Option A: AR Handover</span>
+                      <span className="px-1.5 py-0.2 text-[9px] font-extrabold rounded bg-emerald-100 text-emerald-800 uppercase">Active</span>
+                    </div>
+                    <div className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
+                      Customer Sales Slips, Delivery Notes, and Waybills sent to AP are automatically rerouted to your active Daily AR Agent.
+                    </div>
+                  </div>
+                </div>
+
+                <div className="bg-white border border-slate-200/80 rounded-xl p-3.5 flex items-start gap-3 shadow-xs">
+                  <div className="p-2 rounded-lg bg-emerald-50 text-emerald-600 shrink-0">
+                    <ShieldCheck className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <div className="text-[11px] font-bold text-slate-800 uppercase tracking-wide flex items-center gap-1.5">
+                      <span>Zero-Trust Privacy</span>
+                      <span className="px-1.5 py-0.2 text-[9px] font-extrabold rounded bg-emerald-100 text-emerald-800 uppercase">Enforced</span>
+                    </div>
+                    <div className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
+                      Ledger balances and payment schedules are strictly blocked from external senders who are not verified staff or approved vendors.
+                    </div>
+                  </div>
+                </div>
+
+                <div className="bg-white border border-slate-200/80 rounded-xl p-3.5 flex items-start gap-3 shadow-xs">
+                  <div className="p-2 rounded-lg bg-sky-50 text-sky-600 shrink-0">
+                    <CheckCircle2 className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <div className="text-[11px] font-bold text-slate-800 uppercase tracking-wide flex items-center gap-1.5">
+                      <span>Spam Quarantine</span>
+                      <span className="px-1.5 py-0.2 text-[9px] font-extrabold rounded bg-sky-100 text-sky-800 uppercase">Guarded</span>
+                    </div>
+                    <div className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
+                      Cold marketing pitches and unsolicited emails are quarantined silently with zero outbound replies to avoid confirming active mailboxes.
+                    </div>
+                  </div>
+                </div>
               </div>
 
               {/* F-AP Invoices Table */}
