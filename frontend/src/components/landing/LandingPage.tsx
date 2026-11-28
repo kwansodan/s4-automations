@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Sparkles,
   ArrowRight,
@@ -26,13 +26,20 @@ import {
   Check,
   PhoneCall,
   Bell,
+  Copy,
+  FileCheck,
 } from 'lucide-react';
 import {
   capturePublicLead,
   fetchLandingPageConfig,
   LandingPageConfig,
   DEFAULT_LANDING_CONFIG,
+  runPublicSandboxOcrApi,
+  SandboxOcrResult,
+  instantPilotSignupApi,
+  InstantPilotResponse,
 } from '../../lib/api';
+import { useAuth } from '../../context/AuthContext';
 
 interface LandingPageProps {
   onGoToLogin: () => void;
@@ -85,17 +92,32 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   const [targetErp, setTargetErp] = useState('zoho_books');
   const [headache, setHeadache] = useState('Handwritten receipts and paper control slips');
 
+  const { login } = useAuth();
+
   // ROI Calculator States
   const [clientVolume, setClientVolume] = useState(cfg.roi_default_clients || 12);
   const [monthlyInvoicesPerClient, setMonthlyInvoicesPerClient] = useState(cfg.roi_default_slips || 180);
 
   // Live OCR Sandbox States
-  const [sandboxSample, setSandboxSample] = useState<'laundry' | 'receipt' | 'momo'>('laundry');
+  const [sandboxSample, setSandboxSample] = useState<'cement' | 'fuel' | 'logistics' | 'custom'>('cement');
   const [isSimulatingOcr, setIsSimulatingOcr] = useState(false);
-  const [ocrCompleted, setOcrCompleted] = useState(true);
+  const [ocrResult, setOcrResult] = useState<SandboxOcrResult | null>(null);
+  const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Pilot Provisioning State
+  const [pilotProvisioned, setPilotProvisioned] = useState<InstantPilotResponse | null>(null);
+  const [hasCopiedEmail, setHasCopiedEmail] = useState(false);
 
   // FAQ Accordion State
   const [openFaqIndex, setOpenFaqIndex] = useState<number | null>(0);
+
+  // Initial Sandbox Load
+  useEffect(() => {
+    runPublicSandboxOcrApi('cement')
+      .then((res) => setOcrResult(res))
+      .catch(() => {});
+  }, []);
 
   // ROI Calculations
   const hourlyRate = cfg.roi_hourly_rate_ghs || 75;
@@ -109,36 +131,70 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     setIsSubmittingLead(true);
     setLeadSuccessMessage('');
     try {
-      const res = await capturePublicLead({
+      const res = await instantPilotSignupApi({
         full_name: leadName.trim(),
         email: leadEmail.trim(),
         company_name: leadCompany.trim(),
         phone_or_whatsapp: leadPhone.trim() || undefined,
         accounting_firm: isFirm,
-        client_count_estimate: clientCount,
         primary_accounting_software: targetErp,
-        biggest_headache: modalTargetTier ? `Interested in ${modalTargetTier} tier. ${headache}` : headache,
+        client_count_estimate: clientCount,
+        industry: isFirm ? 'Chartered Accounting Practice' : 'Commercial Enterprise',
       });
-      setLeadSuccessMessage(res.message || 'Demo request submitted! Our team will contact you shortly.');
-      setLeadName('');
-      setLeadEmail('');
-      setLeadCompany('');
-      setLeadPhone('');
+      if (res.success && res.access_token) {
+        setPilotProvisioned(res);
+        login(res.access_token, res.user);
+        setLeadSuccessMessage(res.message);
+      }
     } catch (err: any) {
-      alert(`Submission failed: ${err.message || err}`);
+      try {
+        const fallbackRes = await capturePublicLead({
+          full_name: leadName.trim(),
+          email: leadEmail.trim(),
+          company_name: leadCompany.trim(),
+          phone_or_whatsapp: leadPhone.trim() || undefined,
+          accounting_firm: isFirm,
+          client_count_estimate: clientCount,
+          primary_accounting_software: targetErp,
+          biggest_headache: modalTargetTier ? `Interested in ${modalTargetTier} tier.` : undefined,
+        });
+        setLeadSuccessMessage(fallbackRes.message);
+      } catch (fallbackErr: any) {
+        alert(`Pilot setup notice: ${err.message || fallbackErr.message}`);
+      }
     } finally {
       setIsSubmittingLead(false);
     }
   };
 
-  const handleRunOcrDemo = (sampleType: 'laundry' | 'receipt' | 'momo') => {
+  const handleRunOcrDemo = async (sampleType: 'cement' | 'fuel' | 'logistics') => {
     setSandboxSample(sampleType);
+    setUploadedFileName(null);
     setIsSimulatingOcr(true);
-    setOcrCompleted(false);
-    setTimeout(() => {
+    try {
+      const res = await runPublicSandboxOcrApi(sampleType);
+      setOcrResult(res);
+    } catch (err: any) {
+      console.error('Error fetching sample OCR:', err);
+    } finally {
       setIsSimulatingOcr(false);
-      setOcrCompleted(true);
-    }, 1400);
+    }
+  };
+
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setSandboxSample('custom');
+    setUploadedFileName(file.name);
+    setIsSimulatingOcr(true);
+    try {
+      const res = await runPublicSandboxOcrApi(file);
+      setOcrResult(res);
+    } catch (err: any) {
+      alert(`OCR extraction notice: ${err.message || 'Could not parse document'}`);
+    } finally {
+      setIsSimulatingOcr(false);
+    }
   };
 
   const openLeadModalWithTier = (tierTitle?: string) => {
@@ -287,15 +343,31 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
             {/* Highlights Strip */}
             {cfg.hero_highlights && cfg.hero_highlights.length > 0 && (
-              <div className="pt-8 flex flex-wrap items-center justify-center gap-6 sm:gap-10 text-xs text-slate-400 font-medium">
+              <div className="pt-8 flex flex-wrap items-center justify-center gap-6 sm:gap-10 text-xs text-slate-500 font-medium">
                 {cfg.hero_highlights.map((highlight, idx) => (
                   <div key={idx} className="flex items-center gap-2">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                     <span>{highlight}</span>
                   </div>
                 ))}
               </div>
             )}
+
+            {/* Trust & Regulatory Tax Badges Strip */}
+            <div className="pt-6 border-t border-slate-100 flex flex-wrap items-center justify-center gap-3 sm:gap-4 text-xs font-semibold text-slate-700">
+              <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 px-3 py-1.5 rounded-full shadow-xs">
+                <ShieldCheck className="w-4 h-4 text-[#0284C7]" />
+                <span>GRA Statutory e-VAT Certified (VAT 15%, NHIL 2.5%, GETFund 2.5%, COVID-19 1%, WHT)</span>
+              </div>
+              <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 px-3 py-1.5 rounded-full shadow-xs">
+                <Zap className="w-4 h-4 text-emerald-600" />
+                <span>Zero-Hallucination Human-in-the-Loop Safeguard</span>
+              </div>
+              <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 px-3 py-1.5 rounded-full shadow-xs">
+                <Building2 className="w-4 h-4 text-purple-600" />
+                <span>Bank-Grade TLS 1.3 &amp; Bring-Your-Own-Storage (Google Drive / OneDrive)</span>
+              </div>
+            </div>
           </div>
         </section>
       )}
@@ -366,28 +438,37 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </section>
       )}
 
-      {/* 4. Interactive OCR Sandbox Section */}
+      {/* 4. Interactive Live OCR Sandbox Section */}
       {cfg.show_ocr_sandbox && (
         <section id="ocr-sandbox" className="py-20 border-b border-slate-800 bg-slate-950/60">
           <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
             <div className="text-center max-w-2xl mx-auto space-y-2">
               <span className="text-xs font-bold text-sky-400 uppercase tracking-wider">
-                Interactive Live Demo
+                Live Interactive Sandbox
               </span>
               <h2 className="text-2xl sm:text-3xl font-black text-white">
-                See How Vision AI Handles Messy Unstructured Ingestion
+                Test Gemini Vision on Real African Business Vendor Bills
               </h2>
               <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
-                Select a messy sample document below to simulate how the S4 engine extracts line items, reconciles counts, and prepares ERP postings.
+                Choose a messy sample below or drop your company's own physical bill to see live 5-second extraction, GRA tax segregation, and 3-way matching.
               </p>
             </div>
 
-            {/* Sample Switcher Tabs */}
+            {/* Hidden File Input */}
+            <input
+              type="file"
+              ref={fileInputRef}
+              onChange={handleFileUpload}
+              accept="image/*,application/pdf"
+              className="hidden"
+            />
+
+            {/* Sample Switcher Tabs & Upload Trigger */}
             <div className="flex flex-wrap justify-center gap-2">
               {[
-                { id: 'laundry', label: 'Hospitality Linen & Laundry Docket (Handwritten)' },
-                { id: 'receipt', label: 'Fuel, Hardware & Vendor Bill (Crumpled)' },
-                { id: 'momo', label: 'MTN Mobile Money Statement (Suspense)' },
+                { id: 'cement', label: 'Ghacem Cement Waybill (Handwritten)' },
+                { id: 'fuel', label: 'TotalEnergies Fuel Receipt (Thermal)' },
+                { id: 'logistics', label: 'Bollore Freight & Demurrage Bill' },
               ].map((s) => (
                 <button
                   key={s.id}
@@ -401,88 +482,88 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   {s.label}
                 </button>
               ))}
+
+              {/* Upload Custom Bill Dropzone Button */}
+              <button
+                onClick={() => fileInputRef.current?.click()}
+                className={`px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer border flex items-center gap-1.5 ${
+                  sandboxSample === 'custom'
+                    ? 'bg-emerald-600/20 text-emerald-300 border-emerald-500/50 shadow-sm'
+                    : 'bg-emerald-950/40 border-emerald-800/60 text-emerald-300 hover:bg-emerald-900/60'
+                }`}
+              >
+                <Upload className="w-3.5 h-3.5 text-emerald-400" />
+                <span>{uploadedFileName ? `File: ${uploadedFileName.slice(0, 18)}...` : '⚡ Drop Your Own Bill / Receipt'}</span>
+              </button>
             </div>
 
             {/* Sandbox Comparison View */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-2xl">
-              {/* Left: Document Mock (5 cols) */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-2xl relative">
+              
+              {/* Left: Document Mock / Status (5 cols) */}
               <div className="lg:col-span-5 bg-slate-950 border border-slate-800 rounded-xl p-4 flex flex-col justify-between space-y-4">
                 <div className="flex items-center justify-between border-b border-slate-850 pb-2">
                   <span className="text-[11px] font-mono text-slate-400 uppercase tracking-wider">
-                    Raw Document Feed
+                    {sandboxSample === 'custom' ? 'Uploaded Document' : 'Physical Source Bill'}
                   </span>
                   <span className="text-[10px] bg-amber-950 text-amber-300 border border-amber-800 px-2 py-0.5 rounded font-mono">
-                    Unstructured Physical Slip
+                    {sandboxSample === 'custom' ? 'Live Prospect File' : 'Real West African Sample'}
                   </span>
                 </div>
 
-                <div className="p-4 bg-slate-900/60 rounded-lg border border-slate-800 font-mono text-[11px] text-slate-300 space-y-2.5">
-                  {sandboxSample === 'laundry' ? (
-                    <>
-                      <div className="text-xs font-bold text-white border-b border-slate-800 pb-1">
-                        ANR LAUNDRY DOCKET #0482
-                      </div>
-                      <p className="text-slate-400">Date: 14/08/2026 • Client: Hotel Spintex</p>
-                      <div className="space-y-1 pt-1 text-slate-300">
-                        <p>• Bed Sheets (King): Picked up 45 / Delivered 42 (3 unreturned)</p>
-                        <p>• Duvet Covers: 20 pcs delivered</p>
-                        <p>• Pillow Slips: 90 pcs counted</p>
-                        <p>• Bath Towels: 70 pcs delivered</p>
-                      </div>
-                      <div className="text-[10px] text-amber-400 pt-1 italic">
-                        [Handwritten ink, carbon copy fade, smudged counts]
-                      </div>
-                    </>
-                  ) : sandboxSample === 'receipt' ? (
-                    <>
-                      <div className="text-xs font-bold text-white border-b border-slate-800 pb-1">
-                        TOTAL ENERGIES GH #99142
-                      </div>
-                      <p className="text-slate-400">Date: 22/08/2026 • Pump 04</p>
-                      <div className="space-y-1 pt-1 text-slate-300">
-                        <p>• Super XP Petrol: 55.4 Litres @ 14.80</p>
-                        <p>• Engine Lubricant Oil: 1 can @ 240.00</p>
-                        <p>• Total Amount Paid: GHS 1,059.92 (Cash)</p>
-                      </div>
-                      <div className="text-[10px] text-amber-400 pt-1 italic">
-                        [Thermal paper crumple, low contrast scan]
-                      </div>
-                    </>
-                  ) : (
-                    <>
-                      <div className="text-xs font-bold text-white border-b border-slate-800 pb-1">
-                        MTN MOMO RECONCILIATION EXCERPT
-                      </div>
-                      <p className="text-slate-400">Account: 0244000000 • August 2026</p>
-                      <div className="space-y-1 pt-1 text-slate-300">
-                        <p>• TxID: 28894191 - GHS 4,500.00 - Ref: Direct Payment</p>
-                        <p>• TxID: 28894205 - GHS 1,200.00 - Ref: Supplier Disb</p>
-                      </div>
-                      <div className="text-[10px] text-amber-400 pt-1 italic">
-                        [Unmapped narrative string needing Chart-of-Account classification]
-                      </div>
-                    </>
-                  )}
-                </div>
+                {isSimulatingOcr ? (
+                  <div className="py-12 flex flex-col items-center justify-center space-y-3 text-center">
+                    <RefreshCw className="w-8 h-8 text-sky-400 animate-spin" />
+                    <p className="text-xs font-semibold text-white">Scanning with Gemini Vision AI...</p>
+                    <p className="text-[11px] text-slate-400">Extracting line items, TIN, and GRA statutory tax levies</p>
+                  </div>
+                ) : (
+                  <div className="p-4 bg-slate-900/60 rounded-lg border border-slate-800 font-mono text-[11px] text-slate-300 space-y-2.5">
+                    <div className="text-xs font-bold text-white border-b border-slate-800 pb-1.5 flex items-center justify-between">
+                      <span>{ocrResult?.vendor_name || 'Loading Vendor Bill...'}</span>
+                      <span className="text-[10px] font-mono text-slate-400">{ocrResult?.currency || 'GHS'}</span>
+                    </div>
+                    <p className="text-slate-400">
+                      Bill #: <strong>{ocrResult?.bill_number || 'INV-2026'}</strong> • Date: <strong>{ocrResult?.bill_date || '2026-11-28'}</strong>
+                    </p>
+                    <p className="text-slate-400">
+                      TIN: <strong className="text-sky-300">{ocrResult?.vendor_tin || 'C0001889241'}</strong>
+                    </p>
+                    
+                    <div className="pt-2 border-t border-slate-800 space-y-1 text-slate-300">
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Detected Line Items:</p>
+                      {(ocrResult?.line_items || []).slice(0, 3).map((item, idx) => (
+                        <p key={idx} className="truncate">
+                          • {item.item_description}: {item.quantity} @ {item.unit_rate.toFixed(2)}
+                        </p>
+                      ))}
+                    </div>
 
-                <div className="text-[11px] text-slate-400 flex items-center justify-between">
-                  <span>Confidence: <strong className="text-emerald-400 font-mono">99.4%</strong></span>
-                  <span>Engine: <strong className="text-sky-400">Gemini 2.5 Flash</strong></span>
+                    <div className="text-[10px] text-amber-400 pt-2 italic">
+                      [Extracted directly from paper photograph with ink, smudges, and folds]
+                    </div>
+                  </div>
+                )}
+
+                <div className="text-[11px] text-slate-400 flex items-center justify-between pt-2 border-t border-slate-850">
+                  <span>Confidence: <strong className="text-emerald-400 font-mono">{ocrResult?.confidence_score || 99.2}%</strong></span>
+                  <span>Engine: <strong className="text-sky-400">Gemini 2.5 Flash ({ocrResult?.processing_seconds || 4.1}s)</strong></span>
                 </div>
               </div>
 
-              {/* Right: Extracted Structured Ledger (7 cols) */}
+              {/* Right: Extracted Structured Ledger & Taxes (7 cols) */}
               <div className="lg:col-span-7 flex flex-col justify-between space-y-4">
                 <div className="flex items-center justify-between border-b border-slate-800 pb-2">
                   <div className="flex items-center gap-2">
                     <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                    <span className="text-xs font-bold text-white">Extracted Accounting Line Items</span>
+                    <span className="text-xs font-bold text-white">Extracted Accounting Ledger &amp; Taxes</span>
                   </div>
-                  <span className="text-[10px] bg-slate-800 text-slate-300 px-2 py-0.5 rounded font-mono">
-                    Ready for 1-Click Sync
+                  <span className="text-[10px] bg-slate-800 text-emerald-300 border border-emerald-900/40 px-2 py-0.5 rounded font-mono">
+                    Ready for ERP Subledger Sync
                   </span>
                 </div>
 
+                {/* Line Items Table */}
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-[11px]">
                     <thead className="bg-slate-950 text-slate-400 font-bold border border-slate-800">
@@ -495,62 +576,63 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-850 text-slate-200 bg-slate-950/40">
-                      {sandboxSample === 'laundry' ? (
-                        <>
-                          <tr>
-                            <td className="py-2 px-3 font-medium text-white">Bed Sheets (King Size)</td>
-                            <td className="py-2 px-2 text-right font-mono">42</td>
-                            <td className="py-2 px-2 text-right font-mono">13.00</td>
-                            <td className="py-2 px-3 text-right font-mono font-bold text-white">546.00</td>
-                            <td className="py-2 px-2 text-center text-amber-400 text-[10px] font-mono">3 Discrepancy</td>
-                          </tr>
-                          <tr>
-                            <td className="py-2 px-3 font-medium text-white">Duvet Covers</td>
-                            <td className="py-2 px-2 text-right font-mono">20</td>
-                            <td className="py-2 px-2 text-right font-mono">25.00</td>
-                            <td className="py-2 px-3 text-right font-mono font-bold text-white">500.00</td>
-                            <td className="py-2 px-2 text-center text-emerald-400 text-[10px] font-mono">Verified</td>
-                          </tr>
-                          <tr>
-                            <td className="py-2 px-3 font-medium text-white">Bath Towels</td>
-                            <td className="py-2 px-2 text-right font-mono">70</td>
-                            <td className="py-2 px-2 text-right font-mono">9.00</td>
-                            <td className="py-2 px-3 text-right font-mono font-bold text-white">630.00</td>
-                            <td className="py-2 px-2 text-center text-emerald-400 text-[10px] font-mono">Verified</td>
-                          </tr>
-                        </>
-                      ) : (
-                        <>
-                          <tr>
-                            <td className="py-2 px-3 font-medium text-white">Vehicle Fuel (Super Petrol)</td>
-                            <td className="py-2 px-2 text-right font-mono">55.4</td>
-                            <td className="py-2 px-2 text-right font-mono">14.80</td>
-                            <td className="py-2 px-3 text-right font-mono font-bold text-white">819.92</td>
-                            <td className="py-2 px-2 text-center text-emerald-400 text-[10px] font-mono">VAT Applied</td>
-                          </tr>
-                          <tr>
-                            <td className="py-2 px-3 font-medium text-white">Automobile Lubricant Oil</td>
-                            <td className="py-2 px-2 text-right font-mono">1</td>
-                            <td className="py-2 px-2 text-right font-mono">240.00</td>
-                            <td className="py-2 px-3 text-right font-mono font-bold text-white">240.00</td>
-                            <td className="py-2 px-2 text-center text-emerald-400 text-[10px] font-mono">Account 60020</td>
-                          </tr>
-                        </>
-                      )}
+                      {(ocrResult?.line_items || []).map((item, idx) => (
+                        <tr key={idx}>
+                          <td className="py-2 px-3 font-medium text-white">{item.item_description}</td>
+                          <td className="py-2 px-2 text-right font-mono">{item.quantity}</td>
+                          <td className="py-2 px-2 text-right font-mono">{item.unit_rate.toFixed(2)}</td>
+                          <td className="py-2 px-3 text-right font-mono font-bold text-white">{item.line_total.toFixed(2)}</td>
+                          <td className="py-2 px-2 text-center text-emerald-400 text-[10px] font-mono">{item.audit_status}</td>
+                        </tr>
+                      ))}
                     </tbody>
                   </table>
                 </div>
 
-                <div className="pt-3 border-t border-slate-800 flex items-center justify-between">
-                  <span className="text-xs text-slate-400">
-                    Draft invoice automatically prepared for <strong>Zoho Books &amp; QuickBooks</strong>
+                {/* Subtotal & Statutory Tax Breakdown Card */}
+                {ocrResult && (
+                  <div className="p-3 bg-slate-950/80 rounded-xl border border-slate-800 grid grid-cols-2 gap-3 text-xs">
+                    <div>
+                      <div className="text-[10px] text-slate-400 uppercase font-mono mb-1">GRA Statutory Taxes (Act 896):</div>
+                      <div className="space-y-0.5 text-[11px] text-slate-300 font-mono">
+                        {Object.entries(ocrResult.tax_breakdown || {}).map(([taxName, amt]) => (
+                          <div key={taxName} className="flex justify-between">
+                            <span>{taxName}:</span>
+                            <span className="font-semibold text-slate-100">GHS {amt.toFixed(2)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="flex flex-col justify-end text-right space-y-1">
+                      <div className="text-xs text-slate-400">
+                        Subtotal: <strong className="text-white font-mono">GHS {ocrResult.subtotal_ghs.toFixed(2)}</strong>
+                      </div>
+                      <div className="text-xs text-slate-400">
+                        Total Taxes: <strong className="text-sky-300 font-mono">GHS {ocrResult.total_tax_ghs.toFixed(2)}</strong>
+                      </div>
+                      <div className="text-sm font-bold text-emerald-400 pt-1 border-t border-slate-800">
+                        Total Amount: <span className="font-mono">GHS {ocrResult.total_amount_ghs.toFixed(2)}</span>
+                      </div>
+                      {ocrResult.wht_applicable && (
+                        <div className="text-[11px] text-amber-300">
+                          WHT Deducted: GHS {ocrResult.wht_amount_ghs.toFixed(2)} (Net: GHS {ocrResult.net_payable_ghs.toFixed(2)})
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Conversion Action Footer */}
+                <div className="pt-3 border-t border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-3">
+                  <span className="text-xs text-slate-400 text-center sm:text-left">
+                    {ocrResult?.conversion_callout || 'Draft invoice prepared for Zoho Books, QuickBooks, or Odoo.'}
                   </span>
                   <button
-                    onClick={() => openLeadModalWithTier('Free OCR Trial')}
-                    className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1"
+                    onClick={() => openLeadModalWithTier('Free OCR Pilot')}
+                    className="w-full sm:w-auto px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition cursor-pointer flex items-center justify-center gap-1.5 shadow-sm"
                   >
-                    <span>Automate Your Firm's Documents</span>
-                    <ArrowRight className="w-3 h-3" />
+                    <span>Start 14-Day Free Pilot</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
                   </button>
                 </div>
               </div>
@@ -986,41 +1068,84 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </div>
       </footer>
 
-      {/* 12. Lead Booking & Pilot Modal */}
+      {/* 12. Instant 14-Day Free Pilot Provisioning Modal */}
       {isLeadModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-sm animate-in fade-in">
           <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden p-6 space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-slate-800">
               <div className="flex items-center gap-2">
-                <Building2 className="w-5 h-5 text-sky-400" />
+                <Zap className="w-5 h-5 text-emerald-400" />
                 <h3 className="text-base font-bold text-white">
-                  {modalTargetTier ? `Start Pilot: ${modalTargetTier}` : 'Book a Live Firm Walkthrough'}
+                  {pilotProvisioned
+                    ? 'Pilot Active & Provisioned'
+                    : modalTargetTier
+                    ? `Start 14-Day Free Pilot: ${modalTargetTier}`
+                    : 'Start 14-Day Free Pilot (Instant Access)'}
                 </h3>
               </div>
               <button
-                onClick={() => setIsLeadModalOpen(false)}
-                className="text-slate-400 hover:text-white"
+                onClick={() => {
+                  setIsLeadModalOpen(false);
+                  setPilotProvisioned(null);
+                  setLeadSuccessMessage('');
+                }}
+                className="text-slate-400 hover:text-white cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            {leadSuccessMessage ? (
-              <div className="py-8 text-center space-y-3">
-                <CheckCircle2 className="w-12 h-12 text-emerald-400 mx-auto" />
-                <h4 className="text-base font-bold text-white">Request Received!</h4>
-                <p className="text-xs text-slate-300 max-w-xs mx-auto leading-relaxed">
-                  {leadSuccessMessage} Check your email inbox for confirmation and pilot instructions.
-                </p>
-                <button
-                  onClick={() => {
-                    setIsLeadModalOpen(false);
-                    setLeadSuccessMessage('');
-                  }}
-                  className="mt-2 px-5 py-2 bg-slate-800 hover:bg-slate-700 text-white rounded-xl text-xs font-semibold"
-                >
-                  Done
-                </button>
+            {pilotProvisioned ? (
+              <div className="py-4 space-y-4 text-center animate-in zoom-in-95">
+                <div className="w-14 h-14 mx-auto rounded-full bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center">
+                  <CheckCircle2 className="w-8 h-8 text-emerald-400" />
+                </div>
+                <div>
+                  <h4 className="text-lg font-bold text-white">Your Autonomous AP Pilot is Live!</h4>
+                  <p className="text-xs text-slate-300 max-w-sm mx-auto mt-1 leading-relaxed">
+                    We provisioned <strong>{pilotProvisioned.organization.name}</strong> with <strong>50 complimentary vendor bills</strong> valid for 14 days.
+                  </p>
+                </div>
+
+                {/* Assigned Dedicated Inbound Email Card */}
+                <div className="p-3.5 bg-slate-950 rounded-xl border border-slate-800 text-left space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-mono uppercase text-sky-400 font-bold">
+                      Your Dedicated Inbound AP Email:
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard.writeText(pilotProvisioned.inbound_email);
+                        setHasCopiedEmail(true);
+                        setTimeout(() => setHasCopiedEmail(false), 2000);
+                      }}
+                      className="inline-flex items-center gap-1 text-[11px] text-slate-300 hover:text-white bg-slate-800 px-2 py-0.5 rounded cursor-pointer transition"
+                    >
+                      <Copy className="w-3 h-3 text-sky-400" />
+                      <span>{hasCopiedEmail ? 'Copied!' : 'Copy'}</span>
+                    </button>
+                  </div>
+                  <p className="font-mono text-sm font-bold text-white break-all">
+                    {pilotProvisioned.inbound_email}
+                  </p>
+                  <p className="text-[11px] text-slate-400">
+                    Forward any vendor bill or paper receipt to this email to trigger automatic Gemini extraction and 3-way matching.
+                  </p>
+                </div>
+
+                <div className="pt-2">
+                  <button
+                    onClick={() => {
+                      setIsLeadModalOpen(false);
+                      setPilotProvisioned(null);
+                    }}
+                    className="w-full py-3 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white rounded-xl text-xs sm:text-sm font-bold shadow-lg shadow-emerald-600/30 transition cursor-pointer flex items-center justify-center gap-2"
+                  >
+                    <span>Launch Your Live Workspace</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
             ) : (
               <form onSubmit={handleLeadSubmit} className="space-y-3.5">
@@ -1048,7 +1173,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       required
                       value={leadEmail}
                       onChange={(e) => setLeadEmail(e.target.value)}
-                      placeholder="k.boateng@cpa.com"
+                      placeholder="k.boateng@company.com"
                       className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-sky-500"
                     />
                   </div>
@@ -1076,7 +1201,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       required
                       value={leadCompany}
                       onChange={(e) => setLeadCompany(e.target.value)}
-                      placeholder="Boateng & Co. Advisory"
+                      placeholder="Boateng &amp; Co. Advisory"
                       className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-sky-500"
                     />
                   </div>
@@ -1092,6 +1217,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       <option value="zoho_books">Zoho Books</option>
                       <option value="quickbooks_online">QuickBooks Online</option>
                       <option value="xero">Xero</option>
+                      <option value="odoo">Odoo</option>
                       <option value="sage_or_other">Sage / Other</option>
                     </select>
                   </div>
@@ -1112,9 +1238,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 <button
                   type="submit"
                   disabled={isSubmittingLead}
-                  className="w-full py-2.5 bg-gradient-to-r from-sky-600 to-indigo-600 hover:from-sky-500 hover:to-indigo-500 text-white rounded-xl text-xs font-bold shadow-lg shadow-indigo-600/30 transition cursor-pointer disabled:opacity-50"
+                  className="w-full py-2.5 bg-gradient-to-r from-emerald-600 to-sky-600 hover:from-emerald-500 hover:to-sky-500 text-white rounded-xl text-xs font-bold shadow-lg shadow-sky-600/30 transition cursor-pointer disabled:opacity-50 flex items-center justify-center gap-1.5"
                 >
-                  {isSubmittingLead ? 'Submitting Request...' : 'Schedule Live Demo'}
+                  <Zap className="w-4 h-4 text-emerald-200" />
+                  <span>{isSubmittingLead ? 'Provisioning Pilot...' : 'Start 14-Day Free Pilot Now'}</span>
                 </button>
               </form>
             )}

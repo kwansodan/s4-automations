@@ -2138,6 +2138,99 @@ export async function fetchMarketingLeads(statusFilter?: string): Promise<{
   return handleResponse(res, 'Fetch Marketing Leads');
 }
 
+export interface SandboxOcrResult {
+  success: boolean;
+  vendor_name: string;
+  vendor_tin: string;
+  bill_number: string;
+  bill_date: string;
+  currency: string;
+  subtotal_ghs: number;
+  tax_breakdown: Record<string, number>;
+  total_tax_ghs: number;
+  total_amount_ghs: number;
+  wht_applicable: boolean;
+  wht_amount_ghs: number;
+  net_payable_ghs: number;
+  line_items: Array<{
+    item_description: string;
+    quantity: number;
+    unit_rate: number;
+    line_total: number;
+    tax_rate?: number;
+    audit_status: string;
+  }>;
+  confidence_score: number;
+  processing_seconds: number;
+  audit_notes: string[];
+  conversion_callout: string;
+}
+
+export async function runPublicSandboxOcrApi(
+  fileOrSample: File | string,
+  sampleType?: string
+): Promise<SandboxOcrResult> {
+  if (typeof fileOrSample === 'string') {
+    const res = await resilientFetch('/api/marketing/sandbox-ocr', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sample_type: fileOrSample }),
+    });
+    return handleResponse<SandboxOcrResult>(res, 'Sandbox OCR');
+  }
+
+  const formData = new FormData();
+  formData.append('file', fileOrSample);
+  if (sampleType) {
+    formData.append('sample_type', sampleType);
+  }
+
+  const res = await resilientFetch('/api/marketing/sandbox-ocr', {
+    method: 'POST',
+    body: formData,
+  });
+  return handleResponse<SandboxOcrResult>(res, 'Sandbox OCR (Upload)');
+}
+
+export interface InstantPilotPayload {
+  full_name: string;
+  email: string;
+  company_name: string;
+  phone_or_whatsapp?: string;
+  accounting_firm?: boolean;
+  primary_accounting_software?: string;
+  industry?: string;
+  client_count_estimate?: string;
+}
+
+export interface InstantPilotResponse {
+  success: boolean;
+  access_token: string;
+  token_type: string;
+  user: AuthUser;
+  organization: {
+    id: string;
+    name: string;
+    plan_tier: string;
+    subscription_status: string;
+    inbound_email: string;
+    trial_days_remaining: number;
+    free_slips_remaining: number;
+  };
+  inbound_email: string;
+  message: string;
+}
+
+export async function instantPilotSignupApi(payload: InstantPilotPayload): Promise<InstantPilotResponse> {
+  const res = await resilientFetch('/api/marketing/instant-pilot-signup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return handleResponse<InstantPilotResponse>(res, 'Instant Pilot Provisioning');
+}
+
+
 // ---------------------------------------------------------------------------
 // Comprehensive Contact & Team Management
 // ---------------------------------------------------------------------------
