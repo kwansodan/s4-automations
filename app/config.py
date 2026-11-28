@@ -74,6 +74,11 @@ class Settings(BaseSettings):
     SMTP_PASSWORD: Optional[str] = Field(default=None, description="SMTP Password / Mailjet Secret Key")
     SMTP_FROM: str = Field(default="cdanso@service4gh.com", description="Sender Email Address")
 
+    # Paystack Payment Gateway Configuration (Mobile Money & Card)
+    PAYSTACK_SECRET_KEY: Optional[str] = Field(default=None, description="Paystack Secret API Key (sk_live or sk_test)")
+    PAYSTACK_PUBLIC_KEY: Optional[str] = Field(default=None, description="Paystack Public API Key (pk_live or pk_test)")
+    PAYSTACK_BASE_URL: str = Field(default="https://api.paystack.co", description="Paystack API Base URL")
+
     # Social & Community Broadcaster (LinkedIn & X/Twitter)
     LINKEDIN_ACCESS_TOKEN: Optional[str] = Field(default=None, description="LinkedIn OAuth2 User or Organization Access Token")
     LINKEDIN_AUTHOR_URN: Optional[str] = Field(default=None, description="LinkedIn Author URN (e.g. urn:li:person:XXXX or urn:li:organization:YYYY)")

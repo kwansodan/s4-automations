@@ -22,7 +22,7 @@ import { parseCurrentRoute, syncUrlWithRoute, initRouteListener } from '../lib/r
 
 export type ActiveTab = 'dashboard' | 'sheets' | 'invoicing' | 'catalog' | 'config' | 'logs' | 'clients' | 'workspace' | 'queries' | 'portal' | 'social' | 'changelog' | 'privacy' | 'contacts' | 'landing-manager' | 'billing' | 'admin';
 
-export type WorkspaceSubTab = 'overview' | 'ar' | 'ap' | 'bank' | 'gl' | 'fr' | 'requests' | 'pipelines' | 'agents' | 'settings';
+export type WorkspaceSubTab = 'overview' | 'ar' | 'ap' | 'bank' | 'gl' | 'fr' | 'requests' | 'pipelines' | 'agents' | 'settings' | 'billing';
 
 interface AutomationContextType {
   activeTab: ActiveTab;

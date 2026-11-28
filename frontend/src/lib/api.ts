@@ -2845,6 +2845,87 @@ export async function updatePlatformPricingConfig(
   );
 }
 
+export interface ClientBillingQuota {
+  organization_id: string;
+  organization_name?: string;
+  plan_tier: string;
+  subscription_status: string;
+  monthly_allowance: number;
+  monthly_processed: number;
+  topup_balance: number;
+  standard_remaining: number;
+  total_remaining: number;
+  usage_percentage: number;
+  is_over_quota: boolean;
+  warning_needed: boolean;
+  renewal_date: string | null;
+  overage_rate_per_doc: number;
+}
+
+export interface BoosterOption {
+  id: string;
+  title: string;
+  slips: number;
+  price_ghs: number;
+  rate_display: string;
+  badge: string;
+}
+
+export interface ClientBillingStatusResponse {
+  status: string;
+  quota: ClientBillingQuota;
+  booster_options: BoosterOption[];
+  available_plans: Array<{
+    id: string;
+    name: string;
+    allowance: number;
+    price_ghs: number;
+    description: string;
+  }>;
+}
+
+export async function fetchClientBillingStatus(clientOrOrgId: string): Promise<ClientBillingStatusResponse> {
+  const res = await resilientFetch(`/api/v1/billing/client-status/${clientOrOrgId}`, {
+    headers: getAuthHeaders(),
+  });
+  return handleResponse<ClientBillingStatusResponse>(res, 'Fetch Client Billing Status');
+}
+
+export async function createCheckoutSession(payload: {
+  organization_id: string;
+  email: string;
+  payment_type: 'SUBSCRIPTION' | 'BOOSTER_PACK';
+  plan_tier?: string;
+  booster_pack_id?: string;
+  slips_count?: number;
+  amount_ghs: number;
+  callback_url?: string;
+}): Promise<{
+  status: string;
+  authorization_url?: string;
+  access_code?: string;
+  reference: string;
+  is_mock?: boolean;
+}> {
+  const res = await resilientFetch('/api/v1/billing/checkout-session', {
+    method: 'POST',
+    headers: getAuthHeaders(),
+    body: JSON.stringify(payload),
+  });
+  return handleResponse(res, 'Create Checkout Session');
+}
+
+export async function verifyCheckoutReference(reference: string): Promise<{
+  status: string;
+  verified?: boolean;
+  result?: any;
+}> {
+  const res = await resilientFetch(`/api/v1/billing/verify-checkout/${reference}`, {
+    headers: getAuthHeaders(),
+  });
+  return handleResponse(res, 'Verify Checkout Reference');
+}
+
 export interface CustomerMappingEntry {
   zoho_contact_id: string;
   name: string;

@@ -15,6 +15,7 @@ from app.db.session import get_engine
 from app.services.zoho_service import ZohoBooksService
 from app.services.google_drive_service import GoogleDriveService
 from app.services.ocr_service import GeminiOCRService
+from app.services.quota_enforcement_service import QuotaEnforcementService
 from app.utils.logging import get_logger
 from app.utils.progress_tracker import pipeline_tracker
 from sqlmodel import select, Session
@@ -96,7 +97,22 @@ async def run_ap_pipeline_core(
         zoho = ZohoBooksService(org_id=zoho_org_id)
         
         processed_bills: List[Dict[str, Any]] = []
-        batch_id = f"AP_{target_year}_{target_month}_{int(datetime.now().timestamp())}"
+        # Check subscription quota permission
+        with Session(get_engine()) as session:
+            permitted, permit_msg = QuotaEnforcementService.check_ingestion_permitted(session, client_id or "default")
+            if not permitted:
+                logger.warning(f"AP Bill Ingestion blocked by quota: {permit_msg}")
+                pipeline_tracker.update_progress(
+                    percent=100,
+                    stage_index=4,
+                    current_step=f"Ingestion paused: {permit_msg}",
+                )
+                return {
+                    "status": "quota_exceeded",
+                    "message": permit_msg,
+                    "processed_count": 0,
+                    "batch_id": batch_id,
+                }
 
         for idx, file_info in enumerate(files):
             file_id = file_info.get("id")
@@ -145,6 +161,7 @@ async def run_ap_pipeline_core(
                     session.add(staged)
                     session.commit()
                     session.refresh(staged)
+                    QuotaEnforcementService.record_processed_bill(session, client_id or "default", count=1)
 
                 # If auto_post_draft is True, create draft bill in Zoho Books
                 bill_res = None

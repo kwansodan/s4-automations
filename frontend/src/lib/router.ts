@@ -72,6 +72,12 @@ export const ROUTE_MAP: Array<{
     subTab: 'settings',
     aliases: ['/workspace/settings', '/company-settings'],
   },
+  {
+    path: '/client-billing',
+    tab: 'workspace',
+    subTab: 'billing',
+    aliases: ['/workspace/billing', '/my-subscription', '/quota'],
+  },
 
   // Platform Admin Console (/admin/* + backwards-compatible redirects)
   {

@@ -1,8 +1,9 @@
 """Billing, Customer Subscription Management, Free Trial Lifecycle, and 3rd-Party Cost Monitor API."""
 
 from datetime import datetime, timedelta
+import json
 from typing import Dict, Any, List, Optional
-from fastapi import APIRouter, Depends, HTTPException, status, Query
+from fastapi import APIRouter, Depends, HTTPException, status, Query, Request, Header
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select, func, desc, or_
@@ -16,6 +17,8 @@ from app.models.db_models import (
     LandingPageConfig,
     get_utc_now,
 )
+from app.services.paystack_service import PaystackService
+from app.services.quota_enforcement_service import QuotaEnforcementService
 from app.services.telemetry_service import (
     get_cost_summary,
     _RECENT_CALLS,
@@ -97,6 +100,17 @@ class UpdatePricingConfigRequest(BaseModel):
     tiers: Optional[List[Dict[str, Any]]] = None
     booster_packs: Optional[List[Dict[str, Any]]] = None
     sync_landing_page: Optional[bool] = True
+
+
+class CheckoutSessionRequest(BaseModel):
+    organization_id: str = Field(..., description="Organization slug identifier")
+    email: str = Field(..., description="Billing contact email address")
+    payment_type: str = Field(default="BOOSTER_PACK", description="SUBSCRIPTION or BOOSTER_PACK")
+    plan_tier: Optional[str] = Field(default="growth", description="starter, growth, scale")
+    booster_pack_id: Optional[str] = Field(default=None, description="starter_booster, growth_booster, enterprise_booster")
+    slips_count: Optional[int] = Field(default=250, description="Slips count for booster packs")
+    amount_ghs: Optional[float] = Field(default=300.0, description="Amount in GHS")
+    callback_url: Optional[str] = Field(default=None, description="Redirect URL after payment")
 
 
 # -------------------------------------------------------------------------
@@ -638,3 +652,114 @@ async def update_platform_pricing_config(
         "message": "Global platform pricing catalog and booster rates updated successfully.",
         "config": jsonable_encoder(pricing_cfg),
     }
+
+
+# -------------------------------------------------------------------------
+# Customer Self-Service & Paystack Gateway Endpoints
+# -------------------------------------------------------------------------
+
+@router.get("/client-status/{client_or_org_id}", summary="Customer-Facing Subscription & Metering Status")
+async def get_client_billing_status(
+    client_or_org_id: str,
+    db: Session = Depends(get_db_session),
+) -> Dict[str, Any]:
+    """Returns self-service quota status, active plan, remaining bills, and available booster options."""
+    quota = QuotaEnforcementService.get_quota_status(db, client_or_org_id)
+
+    boosters = [
+        {"id": "starter_booster", "title": "Starter Booster", "slips": 250, "price_ghs": 300.0, "rate_display": "GHS 1.20 / bill", "badge": "Quick Top-Up"},
+        {"id": "growth_booster", "title": "Growth Booster", "slips": 750, "price_ghs": 675.0, "rate_display": "GHS 0.90 / bill", "badge": "Most Popular"},
+        {"id": "enterprise_booster", "title": "Scale Booster", "slips": 2000, "price_ghs": 1400.0, "rate_display": "GHS 0.70 / bill", "badge": "Best Value"},
+    ]
+
+    plans = [
+        {"id": "starter", "name": "Starter AP", "allowance": 200, "price_ghs": 850.0, "description": "Up to 200 vendor bills/month with standard matching."},
+        {"id": "growth", "name": "Growth AP", "allowance": 750, "price_ghs": 1950.0, "description": "Up to 750 vendor bills/month with autonomous 3-way matching and Telegram alerts."},
+        {"id": "scale", "name": "Scale AP", "allowance": 2500, "price_ghs": 4200.0, "description": "Up to 2,500 vendor bills/month with multi-currency and vendor statement reconciliation."},
+    ]
+
+    return {
+        "status": "success",
+        "quota": quota,
+        "booster_options": boosters,
+        "available_plans": plans,
+    }
+
+
+@router.post("/checkout-session", summary="Initialize Paystack Checkout Session")
+async def create_checkout_session(
+    payload: CheckoutSessionRequest,
+    db: Session = Depends(get_db_session),
+) -> Dict[str, Any]:
+    """Initializes a Paystack transaction for subscription renewal or booster pack purchase."""
+    org = db.get(Organization, payload.organization_id)
+    if not org:
+        raise HTTPException(status_code=404, detail=f"Organization {payload.organization_id} not found.")
+
+    metadata = {
+        "organization_id": org.id,
+        "payment_type": payload.payment_type,
+        "plan_tier": payload.plan_tier,
+        "booster_pack_id": payload.booster_pack_id,
+        "slips_count": payload.slips_count,
+    }
+
+    res = await PaystackService.initialize_transaction(
+        email=payload.email,
+        amount_ghs=float(payload.amount_ghs or 300.0),
+        metadata=metadata,
+        callback_url=payload.callback_url,
+    )
+    if res.get("status") == "error":
+        raise HTTPException(status_code=400, detail=res.get("message") or "Failed to initialize Paystack session.")
+
+    return res
+
+
+@router.post("/paystack-webhook", summary="Paystack Webhook Event Receiver")
+async def paystack_webhook(
+    request: Request,
+    db: Session = Depends(get_db_session),
+    x_paystack_signature: Optional[str] = Header(None),
+) -> Dict[str, Any]:
+    """Receives and verifies Paystack webhook events (charge.success, subscription.create)."""
+    raw_body = await request.body()
+
+    cfg_secret = PaystackService.get_secret_key()
+    if cfg_secret and not PaystackService.verify_webhook_signature(raw_body, x_paystack_signature):
+        logger.warning("Invalid Paystack webhook signature rejected.")
+        raise HTTPException(status_code=401, detail="Invalid webhook signature")
+
+    try:
+        event = json.loads(raw_body.decode("utf-8"))
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON payload")
+
+    event_type = event.get("event")
+    event_data = event.get("data") or {}
+
+    logger.info(f"Received Paystack webhook event: {event_type}")
+
+    if event_type == "charge.success":
+        result = PaystackService.process_successful_charge(db, event_data)
+        return {"status": "success", "result": result}
+
+    return {"status": "ignored", "message": f"Event {event_type} ignored"}
+
+
+@router.get("/verify-checkout/{reference}", summary="Verify Paystack Checkout on Redirect")
+async def verify_checkout_reference(
+    reference: str,
+    db: Session = Depends(get_db_session),
+) -> Dict[str, Any]:
+    """Validates checkout status and updates subscription state upon frontend redirect."""
+    res = await PaystackService.verify_transaction(reference)
+    if not res.get("status"):
+        return {"status": "failed", "message": "Transaction verification failed."}
+
+    data = res.get("data") or {}
+    if data.get("status") == "success":
+        result = PaystackService.process_successful_charge(db, data)
+        return {"status": "success", "verified": True, "result": result}
+
+    return {"status": "pending", "paystack_status": data.get("status")}

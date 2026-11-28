@@ -10,6 +10,7 @@ import { ClientSettingsTab } from './tabs/ClientSettingsTab';
 import { ClientGLTab } from './tabs/ClientGLTab';
 import { ClientFRTab } from './tabs/ClientFRTab';
 import { InformationRequestsSection } from '../banking/InformationRequestsSection';
+import { CustomerBillingTab } from '../billing/CustomerBillingTab';
 
 export const ClientWorkspace: React.FC = () => {
   const { currentClient, activeSections, setIsWizardOpen, activeOrganization } = useClient();
@@ -64,6 +65,9 @@ export const ClientWorkspace: React.FC = () => {
       {workspaceSubTab === 'requests' && <ClientRequestsTab />}
       {(workspaceSubTab === 'pipelines' || workspaceSubTab === 'agents') && <ClientPipelinesTab />}
       {workspaceSubTab === 'settings' && <ClientSettingsTab />}
+      {workspaceSubTab === 'billing' && (
+        <CustomerBillingTab clientId={currentClient.id} organizationId={currentClient.organization_id} />
+      )}
     </div>
   );
 };

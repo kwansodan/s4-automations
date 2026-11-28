@@ -825,6 +825,9 @@
   .max-h-full {
     max-height: 100%;
   }
+  .min-h-\[32px\] {
+    min-height: 32px;
+  }
   .min-h-\[34px\] {
     min-height: 34px;
   }
@@ -1318,6 +1321,9 @@
   .rounded-md {
     border-radius: var(--radius-md);
   }
+  .rounded-sm {
+    border-radius: var(--radius-sm);
+  }
   .rounded-xl {
     border-radius: var(--radius-xl);
   }
@@ -1512,6 +1518,9 @@
   }
   .border-blue-800 {
     border-color: var(--color-blue-800);
+  }
+  .border-emerald-100 {
+    border-color: var(--color-emerald-100);
   }
   .border-emerald-200 {
     border-color: var(--color-emerald-200);
@@ -1810,6 +1819,9 @@
       border-color: color-mix(in oklab, var(--color-rose-900) 40%, transparent);
     }
   }
+  .border-sky-100 {
+    border-color: var(--color-sky-100);
+  }
   .border-sky-200 {
     border-color: var(--color-sky-200);
   }
@@ -1857,6 +1869,9 @@
     @supports (color: color-mix(in lab, red, red)) {
       border-color: color-mix(in oklab, var(--color-sky-500) 60%, transparent);
     }
+  }
+  .border-sky-600 {
+    border-color: var(--color-sky-600);
   }
   .border-sky-600\/40 {
     border-color: color-mix(in srgb, #0284C7 40%, transparent);
@@ -2227,6 +2242,12 @@
       background-color: color-mix(in oklab, var(--color-black) 20%, transparent);
     }
   }
+  .bg-black\/50 {
+    background-color: color-mix(in srgb, #000 50%, transparent);
+    @supports (color: color-mix(in lab, red, red)) {
+      background-color: color-mix(in oklab, var(--color-black) 50%, transparent);
+    }
+  }
   .bg-black\/60 {
     background-color: color-mix(in srgb, #000 60%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
@@ -2294,6 +2315,12 @@
     background-color: color-mix(in srgb, oklch(97.9% 0.021 166.113) 40%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       background-color: color-mix(in oklab, var(--color-emerald-50) 40%, transparent);
+    }
+  }
+  .bg-emerald-50\/50 {
+    background-color: color-mix(in srgb, oklch(97.9% 0.021 166.113) 50%, transparent);
+    @supports (color: color-mix(in lab, red, red)) {
+      background-color: color-mix(in oklab, var(--color-emerald-50) 50%, transparent);
     }
   }
   .bg-emerald-50\/70 {
@@ -2658,6 +2685,12 @@
   }
   .bg-sky-50 {
     background-color: var(--color-sky-50);
+  }
+  .bg-sky-50\/30 {
+    background-color: color-mix(in srgb, #F0F9FF 30%, transparent);
+    @supports (color: color-mix(in lab, red, red)) {
+      background-color: color-mix(in oklab, var(--color-sky-50) 30%, transparent);
+    }
   }
   .bg-sky-50\/50 {
     background-color: color-mix(in srgb, #F0F9FF 50%, transparent);
@@ -3331,6 +3364,13 @@
     --tw-gradient-to: var(--color-emerald-500);
     --tw-gradient-stops: var(--tw-gradient-via-stops, var(--tw-gradient-position), var(--tw-gradient-from) var(--tw-gradient-from-position), var(--tw-gradient-to) var(--tw-gradient-to-position));
   }
+  .to-indigo-50\/40 {
+    --tw-gradient-to: color-mix(in srgb, oklch(96.2% 0.018 272.314) 40%, transparent);
+    @supports (color: color-mix(in lab, red, red)) {
+      --tw-gradient-to: color-mix(in oklab, var(--color-indigo-50) 40%, transparent);
+    }
+    --tw-gradient-stops: var(--tw-gradient-via-stops, var(--tw-gradient-position), var(--tw-gradient-from) var(--tw-gradient-from-position), var(--tw-gradient-to) var(--tw-gradient-to-position));
+  }
   .to-indigo-50\/60 {
     --tw-gradient-to: color-mix(in srgb, oklch(96.2% 0.018 272.314) 60%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
@@ -3572,6 +3612,9 @@
   }
   .py-4 {
     padding-block: calc(var(--spacing) * 4);
+  }
+  .py-5 {
+    padding-block: calc(var(--spacing) * 5);
   }
   .py-6 {
     padding-block: calc(var(--spacing) * 6);
@@ -5332,6 +5375,9 @@
         background-color: color-mix(in oklab, var(--color-sky-600) 30%, transparent);
       }
     }
+    .hover\:bg-sky-700:hover {
+      background-color: var(--color-sky-700);
+    }
     .hover\:bg-sky-900:hover {
       background-color: var(--color-sky-900);
     }
@@ -5488,6 +5534,14 @@
     @supports (color: color-mix(in lab, red, red)) {
       .hover\:bg-white\/60:hover {
         background-color: color-mix(in oklab, var(--color-white) 60%, transparent);
+      }
+    }
+    .hover\:bg-white\/80:hover {
+      background-color: color-mix(in srgb, #fff 80%, transparent);
+    }
+    @supports (color: color-mix(in lab, red, red)) {
+      .hover\:bg-white\/80:hover {
+        background-color: color-mix(in oklab, var(--color-white) 80%, transparent);
       }
     }
     .hover\:from-amber-500:hover {
@@ -5709,6 +5763,20 @@
   }
   .focus\:ring-sky-500:focus {
     --tw-ring-color: var(--color-sky-500);
+  }
+  .focus\:ring-sky-500\/20:focus {
+    --tw-ring-color: color-mix(in srgb, #0EA5E9 20%, transparent);
+    @supports (color: color-mix(in lab, red, red)) {
+      --tw-ring-color: color-mix(in oklab, var(--color-sky-500) 20%, transparent);
+    }
+  }
+  .focus\:outline-hidden:focus {
+    --tw-outline-style: none;
+    outline-style: none;
+    @media (forced-colors: active) {
+      outline: 2px solid transparent;
+      outline-offset: 2px;
+    }
   }
   .focus\:outline-none:focus {
     --tw-outline-style: none;

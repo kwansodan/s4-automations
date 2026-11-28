@@ -153,6 +153,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, setIsMobileOpen 
     icon: React.ComponentType<{ className?: string }>;
     badge?: string;
   }> = [
+    { sub: 'billing', label: 'Subscription & Quota', icon: CreditCard },
     { sub: 'settings', label: isIndividualBusiness ? 'Company Settings' : 'Client Settings', icon: Settings2 },
     ...(isPlatformAdmin
       ? [
