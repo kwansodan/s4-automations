@@ -141,20 +141,30 @@ export interface AdminTenantDetail {
 }
 
 export interface AdminAgentFleetEntry {
+  id?: string;
+  name?: string;
+  section?: string;
+  preferred_channel?: string;
+  autonomy_level?: string;
+  runs_7d?: number;
+  failed_7d?: number;
+  latest_run_status?: string | null;
+  latest_run_at?: string | null;
+  latest_run_id?: string | null;
   client_id: string;
   client_name: string;
   organization_id?: string | null;
   organization_name: string;
-  agent_enabled: boolean;
+  agent_enabled?: boolean;
   agent_email?: string | null;
   agent_whatsapp_number?: string | null;
   agent_persona_name?: string | null;
   agent_tone?: string | null;
   agent_autonomy_mode?: string | null;
-  total_runs: number;
-  failed_runs: number;
-  inbound_messages: number;
-  outbound_messages: number;
+  total_runs?: number;
+  failed_runs?: number;
+  inbound_messages?: number;
+  outbound_messages?: number;
   last_run?: {
     id: string;
     trigger_type: string;
@@ -257,4 +267,72 @@ export interface TenantTelemetryBreakdown {
     gross_margin_usd: number;
     margin_pct: number;
   }>;
+}
+
+export interface StockAgentTemplate {
+  template_id: string;
+  name: string;
+  short_name: string;
+  section: string;
+  category: string;
+  description: string;
+  icon: string;
+  badge: string;
+  capabilities: string[];
+  default_tools: string[];
+  requires_vendor_master: boolean;
+  default_autonomy: string;
+  suggested_channels: string[];
+  live_deployments_count: number;
+}
+
+export interface ClientVendorRecord {
+  id?: number;
+  client_id: string;
+  vendor_name: string;
+  vendor_code?: string | null;
+  tin_number?: string | null;
+  bank_name?: string | null;
+  bank_branch?: string | null;
+  account_number?: string | null;
+  account_name?: string | null;
+  momo_number?: string | null;
+  momo_network?: string | null;
+  default_wht_rate: number;
+  payment_terms: string;
+  contact_email?: string | null;
+  contact_phone?: string | null;
+  telegram_chat_id?: string | null;
+  preferred_channel: string;
+  status: string;
+}
+
+export interface DeployStockAgentPayload {
+  client_id: string;
+  agent_template_id: string;
+  agent_name?: string;
+  autonomy_level: string;
+  preferred_channel: string;
+  telegram_space_bindings?: Array<{
+    chat_id: string;
+    space_type: string;
+    space_title?: string;
+    linked_party_id?: string;
+  }>;
+  vendors?: Array<{
+    vendor_name: string;
+    tin_number?: string;
+    bank_name?: string;
+    bank_branch?: string;
+    account_number?: string;
+    account_name?: string;
+    momo_number?: string;
+    momo_network?: string;
+    default_wht_rate?: number;
+    payment_terms?: string;
+    contact_email?: string;
+    contact_phone?: string;
+    preferred_channel?: string;
+  }>;
+  custom_prompt?: string;
 }

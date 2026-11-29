@@ -17,7 +17,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import httpx
 from sqlalchemy.orm.attributes import flag_modified
-from sqlmodel import Session, desc, select
+from sqlmodel import Session, desc, func, or_, select
 
 from app.config import settings
 from app.models.db_models import (
@@ -2707,6 +2707,9 @@ class AgenticBrainService:
                     bill_number=args.get("bill_number") or f"INV-{int(time.time())}",
                     currency=args.get("currency") or "GHS",
                     total_amount=float(args.get("total_amount") or 0.0),
+                    bank_name=args.get("bank_name"),
+                    bank_account_number=args.get("bank_account_number") or args.get("account_number"),
+                    momo_number=args.get("momo_number"),
                     items=[
                         OCRAPBillItem(
                             item_description="Vendor Supplies / Services",
@@ -2723,9 +2726,85 @@ class AgenticBrainService:
                 bill_number=args.get("bill_number") or f"INV-{int(time.time())}",
                 currency=args.get("currency") or "GHS",
                 total_amount=float(args.get("total_amount") or 0.0),
+                bank_name=args.get("bank_name"),
+                bank_account_number=args.get("bank_account_number") or args.get("account_number"),
+                momo_number=args.get("momo_number"),
             )
 
-        # 1. Multi-vector duplicate check
+        # 1. Vendor Bank/MoMo Detail Fraud Verification against ClientVendor Master
+        from app.models.db_models import ClientVendor
+        known_vendor = db.exec(
+            select(ClientVendor).where(
+                ClientVendor.client_id == client.id,
+                or_(
+                    func.lower(ClientVendor.vendor_name) == func.lower(extracted.vendor_name),
+                    ClientVendor.tin_number == extracted.vendor_tin if extracted.vendor_tin else False,
+                ),
+            )
+        ).first()
+
+        known_profile = None
+        if known_vendor:
+            known_profile = {
+                "bank_name": known_vendor.bank_name,
+                "bank_branch": known_vendor.bank_branch,
+                "account_number": known_vendor.account_number,
+                "bank_account_number": known_vendor.account_number,
+                "account_name": known_vendor.account_name,
+                "momo_number": known_vendor.momo_number,
+                "momo_network": known_vendor.momo_network,
+                "default_wht_rate": known_vendor.default_wht_rate,
+                "payment_terms": known_vendor.payment_terms,
+            }
+
+        bank_check = APVerificationService.verify_vendor_bank_details(
+            extracted_bank=extracted.bank_name,
+            extracted_account_num=extracted.bank_account_number,
+            extracted_momo=extracted.momo_number,
+            known_vendor_profile=known_profile,
+        )
+
+        if bank_check.get("status") == "MISMATCH_ALERT":
+            logger.warning(f"[F-AP Agent] Bank fraud shield triggered: {bank_check.get('message')}")
+            if telegram_chat_id:
+                try:
+                    from app.services.telegram_service import TelegramService
+                    tg = TelegramService()
+                    await tg.send_bec_fraud_alert(
+                        chat_id=telegram_chat_id,
+                        client_name=client.name,
+                        vendor_name=extracted.vendor_name,
+                        sender_email=args.get("sender_email") or "Invoice Document",
+                        requested_changes=bank_check.get("message"),
+                    )
+                except Exception as tg_err:
+                    logger.warning(f"Telegram fraud alert dispatch error: {tg_err}")
+
+            AuditService.log(
+                client_id=client.id,
+                action="CRITICAL_BANK_FRAUD_RISK_BLOCKED",
+                actor_email=args.get("sender_email") or "f_ap_agent",
+                details={
+                    "vendor_name": extracted.vendor_name,
+                    "bill_number": extracted.bill_number,
+                    "extracted_bank": extracted.bank_name,
+                    "extracted_account": extracted.bank_account_number,
+                    "extracted_momo": extracted.momo_number,
+                    "known_profile": known_profile,
+                    "warning": bank_check.get("message"),
+                },
+            )
+
+            return {
+                "status": "CRITICAL_BANK_FRAUD_RISK",
+                "vendor_name": extracted.vendor_name,
+                "bill_number": extracted.bill_number,
+                "total_amount": extracted.total_amount,
+                "bank_check": bank_check,
+                "message": sanitize_no_em_dash(f"Posting blocked due to critical bank fraud risk: {bank_check.get('message')}"),
+            }
+
+        # 2. Multi-vector duplicate check
         is_dup, dup_reason, dup_record = APVerificationService.check_duplicate_bill(
             db=db,
             client_id=client.id,
@@ -2746,7 +2825,7 @@ class AgenticBrainService:
                 "message": sanitize_no_em_dash(f"Duplicate prevented: {dup_reason}"),
             }
 
-        # 2. Statutory Taxes and WHT Calculation
+        # 3. Statutory Taxes and WHT Calculation
         vendor_has_tin = bool(extracted.vendor_tin and extracted.vendor_tin.strip())
         subtotal_val = extracted.subtotal_amount if extracted.subtotal_amount > 0 else extracted.total_amount
         tax_calc = APVerificationService.compute_west_african_taxes_and_wht(
@@ -2755,13 +2834,6 @@ class AgenticBrainService:
             is_service=is_service,
             vendor_has_tin=vendor_has_tin,
             apply_wht=apply_wht,
-        )
-
-        # 3. Vendor Bank/MoMo Detail Fraud Verification
-        bank_check = APVerificationService.verify_vendor_bank_details(
-            extracted_bank=extracted.bank_name,
-            extracted_account_num=extracted.bank_account_number,
-            extracted_momo=extracted.momo_number,
         )
 
         # 4. ERP Vendor Bill Creation & Document Attachment

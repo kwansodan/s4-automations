@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field
 from sqlmodel import Session, desc, func, or_, select
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.api.deps import require_platform_admin
 from app.config import settings
@@ -20,6 +21,7 @@ from app.models.db_models import (
     ApiKeyUsageLog,
     AuditLog,
     ClientOrganization,
+    ClientVendor,
     CustomerPaymentRecord,
     FirmTeamMember,
     LandingPageConfig,
@@ -27,10 +29,11 @@ from app.models.db_models import (
     PlatformAdminUser,
     PlatformPricingConfig,
     StagedTransaction,
+    TelegramSpaceBinding,
     UserOrganizationMembership,
     get_utc_now,
 )
-from app.services.agent_comms_service import AgentCommsService
+from app.services.agent_comms_service import AgentCommsService, slugify_token
 from app.services.audit_service import AuditService
 from app.services.telemetry_service import USD_TO_GHS_RATE, get_cost_summary
 from app.utils.logging import get_logger
@@ -113,6 +116,40 @@ class UpdateMembershipRolePayload(BaseModel):
     role: str = Field(..., description="OWNER, ADMIN, PARTNER, SENIOR_ACCOUNTANT, STAFF, AUDITOR")
     title: Optional[str] = None
     is_primary: Optional[bool] = None
+
+
+class DeployAgentPayload(BaseModel):
+    client_id: str = Field(..., description="Target client organization ID")
+    agent_template_id: str = Field(..., description="Stock template: f-ap, ar, bank-recon, gl-accountant, financial-reporting")
+    agent_name: Optional[str] = None
+    autonomy_level: str = Field(default="semi_autonomous", description="copilot, semi_autonomous, fully_autonomous")
+    preferred_channel: str = Field(default="EMAIL", description="EMAIL, TELEGRAM, WHATSAPP")
+    telegram_space_bindings: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
+    vendors: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
+    custom_prompt: Optional[str] = None
+
+
+class CreateVendorPayload(BaseModel):
+    vendor_name: str
+    tin_number: Optional[str] = None
+    bank_name: Optional[str] = None
+    bank_branch: Optional[str] = None
+    account_number: Optional[str] = None
+    account_name: Optional[str] = None
+    momo_number: Optional[str] = None
+    momo_network: Optional[str] = None
+    default_wht_rate: float = 0.03
+    payment_terms: str = "Net 14"
+    contact_email: Optional[str] = None
+    contact_phone: Optional[str] = None
+    telegram_chat_id: Optional[str] = None
+    preferred_channel: str = "EMAIL"
+    status: str = "APPROVED"
+    notes: Optional[str] = None
+
+
+class ImportVendorsCsvPayload(BaseModel):
+    csv_content: Optional[str] = None
 
 
 # -------------------------------------------------------------------------
@@ -843,8 +880,452 @@ async def update_user_membership_role(
 
 
 # -------------------------------------------------------------------------
-# 5. Global AI Agent Fleet, ReAct Run Traces & Gateway Diagnostics
+# 5. Global AI Agent Fleet, Stock Catalog & Gateway Diagnostics
 # -------------------------------------------------------------------------
+
+STOCK_AGENT_CATALOG: List[Dict[str, Any]] = [
+    {
+        "template_id": "f-ap",
+        "name": "Forwarding Accounts Payable Agent (F-AP)",
+        "short_name": "F-AP Agent",
+        "section": "AP",
+        "category": "Accounts Payable",
+        "description": "Autonomous vendor bill OCR parsing, 3-way PO matching, bank fraud detection, Ghana WHT deduction, and 1-tap mobile controller approvals.",
+        "icon": "Receipt",
+        "badge": "Anti-Fraud AP",
+        "capabilities": [
+            "Inbound Bill OCR Extraction (PDF and Image)",
+            "Approved Vendor Master Anti-Fraud Bank Check",
+            "Business Email Compromise (BEC) Interception",
+            "Multi-Vector Duplicate Bill Prevention",
+            "Ghana GRA WHT (3%, 5%, 7.5%) Calculation",
+            "Direct Zoho / QuickBooks / Odoo Bill Posting",
+        ],
+        "default_tools": [
+            "process_and_post_vendor_invoice",
+            "auto_approve_verified_transactions",
+            "raise_anomaly_clarification_requests",
+            "followup_overdue_information_requests",
+        ],
+        "requires_vendor_master": True,
+        "default_autonomy": "semi_autonomous",
+        "suggested_channels": ["EMAIL", "TELEGRAM", "WHATSAPP"],
+    },
+    {
+        "template_id": "ar",
+        "name": "Daily Accounts Receivable Agent (AR)",
+        "short_name": "Daily AR Agent",
+        "section": "AR",
+        "category": "Accounts Receivable",
+        "description": "Daily customer sales slips, delivery notes, and waybills ingestion with customer rate-card reconciliation and automated batch customer invoicing.",
+        "icon": "FileSpreadsheet",
+        "badge": "Revenue Billing",
+        "capabilities": [
+            "Customer Delivery Notes and Slips OCR Extraction",
+            "Customer Rate Card and SKU Price Reconciliation",
+            "Automated Batch Customer Invoicing in Zoho Books",
+            "Cross-Agent Handover Ingestion from F-AP",
+            "Discrepancy Exception Management",
+        ],
+        "default_tools": [
+            "generate_draft_invoices_or_bills",
+            "reconcile_storage_vs_ledger",
+            "auto_approve_verified_transactions",
+            "raise_anomaly_clarification_requests",
+        ],
+        "requires_vendor_master": False,
+        "default_autonomy": "semi_autonomous",
+        "suggested_channels": ["EMAIL", "WHATSAPP"],
+    },
+    {
+        "template_id": "bank-recon",
+        "name": "Bank & Treasury Reconciliation Agent",
+        "short_name": "Bank Recon Agent",
+        "section": "BANK",
+        "category": "Cash & Treasury",
+        "description": "24/7 bank statement and Mobile Money feed parser with automated Chart of Accounts classification and proactive 72h SLA exception querying.",
+        "icon": "Landmark",
+        "badge": "Treasury Recon",
+        "capabilities": [
+            "Automated Bank and MoMo Statement Parsing",
+            "AI-Assisted Chart of Accounts Classification",
+            "MoMo Electronic Transfer Levy and Fee Posting",
+            "Automated 72h SLA Proactive Clarification Inquiries",
+            "Bank Ledger to Subledger Matching",
+        ],
+        "default_tools": [
+            "categorize_bank_transactions",
+            "raise_anomaly_clarification_requests",
+            "followup_overdue_information_requests",
+            "auto_approve_verified_transactions",
+        ],
+        "requires_vendor_master": False,
+        "default_autonomy": "semi_autonomous",
+        "suggested_channels": ["EMAIL", "WHATSAPP", "TELEGRAM"],
+    },
+    {
+        "template_id": "gl-accountant",
+        "name": "General Ledger Closing & Adjustments Agent",
+        "short_name": "GL Closing Agent",
+        "section": "GL",
+        "category": "General Ledger",
+        "description": "Autonomous month-end close orchestrator, accruals and depreciation schedule calculator, subledger-to-GL tie-out, and journal vouchers.",
+        "icon": "Scale",
+        "badge": "Period Close",
+        "capabilities": [
+            "Month-End Close Checklist and Runbook Automation",
+            "Prepayments Amortization and Fixed Asset Depreciation",
+            "Inter-Agent Subledger Tie-Out (AR, AP, Bank to GL)",
+            "Pre-Flight Anomaly and Unposted Transactions Audit",
+            "Draft Manual Adjusting Journal Preparation",
+        ],
+        "default_tools": [
+            "suggest_closing_accrual_journals",
+            "post_approved_journal_to_erp",
+            "reconcile_storage_vs_ledger",
+        ],
+        "requires_vendor_master": False,
+        "default_autonomy": "copilot",
+        "suggested_channels": ["EMAIL", "TELEGRAM"],
+    },
+    {
+        "template_id": "financial-reporting",
+        "name": "Financial Statement & Board Pack Agent",
+        "short_name": "Financial Reporting Agent",
+        "section": "FR",
+        "category": "Financial Reporting",
+        "description": "Synthesizes IFRS and Ghana GAAP presentation-grade Balance Sheets, P&L, Cash Flow statements, financial ratios, and executive commentary.",
+        "icon": "BarChart3",
+        "badge": "Board Packs",
+        "capabilities": [
+            "IFRS and Ghana GAAP Compliant Balance Sheet and P&L",
+            "Direct and Indirect Method Cash Flow Statements",
+            "Liquidity, Solvency and Profitability Ratio Synthesis",
+            "Executive Narrative and Variance Commentary",
+            "Exportable Board Presentation Reporting Packs",
+        ],
+        "default_tools": [
+            "synthesize_financial_statement_pack",
+        ],
+        "requires_vendor_master": False,
+        "default_autonomy": "semi_autonomous",
+        "suggested_channels": ["EMAIL"],
+    },
+]
+
+
+@router.get("/agent-catalog", summary="Stock Agent Catalog & Available Templates")
+async def get_stock_agent_catalog(
+    db: Session = Depends(get_db_session),
+    _admin_user: Dict[str, Any] = Depends(require_platform_admin),
+) -> Dict[str, Any]:
+    """Returns the stock catalog of pre-configured accounting agents with live deployment statistics."""
+    clients = db.exec(select(ClientOrganization)).all()
+    deployment_counts: Dict[str, int] = {}
+
+    for c in clients:
+        raw_agents = list(c.agents or c.pipelines or [])
+        for ag in raw_agents:
+            if not isinstance(ag, dict):
+                continue
+            sec = str(ag.get("section") or ag.get("pipeline_type") or "").upper()
+            if sec in ("F_AP", "AP"):
+                deployment_counts["f-ap"] = deployment_counts.get("f-ap", 0) + 1
+            elif sec in ("AR", "DAILY_SLIPS"):
+                deployment_counts["ar"] = deployment_counts.get("ar", 0) + 1
+            elif sec == "BANK":
+                deployment_counts["bank-recon"] = deployment_counts.get("bank-recon", 0) + 1
+            elif sec == "GL":
+                deployment_counts["gl-accountant"] = deployment_counts.get("gl-accountant", 0) + 1
+            elif sec == "FR":
+                deployment_counts["financial-reporting"] = deployment_counts.get("financial-reporting", 0) + 1
+
+    catalog = []
+    for item in STOCK_AGENT_CATALOG:
+        t_id = item["template_id"]
+        catalog.append({
+            **item,
+            "live_deployments_count": deployment_counts.get(t_id, 0),
+        })
+
+    return {
+        "total_templates": len(catalog),
+        "templates": catalog,
+        "virtual_email_domain": settings.AGENT_EMAIL_DOMAIN or "agents.service4gh.com",
+    }
+
+
+@router.get("/clients/{client_id}/vendors/template", summary="Download Approved Vendor Master CSV Template")
+async def download_vendor_master_template(
+    client_id: str,
+    db: Session = Depends(get_db_session),
+    _admin_user: Dict[str, Any] = Depends(require_platform_admin),
+):
+    """Provides a downloadable CSV import template with standard Ghanaian and West African vendor columns."""
+    csv_header = "vendor_name,tin_number,bank_name,bank_branch,account_number,account_name,momo_number,momo_network,default_wht_rate,payment_terms,contact_email,contact_phone,preferred_channel"
+    sample_rows = [
+        "ABC Logistics Ltd,C0012345678,Ecobank Ghana,Ridge Branch,1441000123456,ABC Logistics Ltd,,,0.05,Net 14,billing@abclogistics.com,+233241112233,EMAIL",
+        "XYZ Supplies Ltd,C0098765432,Stanbic Bank,Airport City,0901234567890,XYZ Supplies Ltd,0244123456,MTN,0.03,Net 30,accounts@xyzsupplies.com,+233244123456,TELEGRAM",
+    ]
+    content = csv_header + "\n" + "\n".join(sample_rows) + "\n"
+    return Response(
+        content=content,
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="vendor_import_template_{client_id}.csv"'},
+    )
+
+
+@router.get("/clients/{client_id}/vendors", summary="List Client Approved Vendor Master Records")
+async def list_client_vendors(
+    client_id: str,
+    db: Session = Depends(get_db_session),
+    _admin_user: Dict[str, Any] = Depends(require_platform_admin),
+) -> Dict[str, Any]:
+    """Retrieves all approved vendor records for the specified client organization."""
+    vendors = db.exec(
+        select(ClientVendor).where(ClientVendor.client_id == client_id).order_by(ClientVendor.vendor_name)
+    ).all()
+    return {"client_id": client_id, "total": len(vendors), "vendors": jsonable_encoder(vendors)}
+
+
+@router.post("/clients/{client_id}/vendors", summary="Create Single Vendor Master Record")
+async def create_client_vendor(
+    client_id: str,
+    payload: CreateVendorPayload,
+    db: Session = Depends(get_db_session),
+    _admin_user: Dict[str, Any] = Depends(require_platform_admin),
+) -> Dict[str, Any]:
+    """Creates a new approved vendor record for bank fraud shield and communication routing."""
+    vendor = ClientVendor(
+        client_id=client_id,
+        vendor_name=payload.vendor_name.strip(),
+        tin_number=payload.tin_number.strip() if payload.tin_number else None,
+        bank_name=payload.bank_name.strip() if payload.bank_name else None,
+        bank_branch=payload.bank_branch.strip() if payload.bank_branch else None,
+        account_number=payload.account_number.strip() if payload.account_number else None,
+        account_name=payload.account_name.strip() if payload.account_name else None,
+        momo_number=payload.momo_number.strip() if payload.momo_number else None,
+        momo_network=payload.momo_network.strip() if payload.momo_network else None,
+        default_wht_rate=payload.default_wht_rate,
+        payment_terms=payload.payment_terms or "Net 14",
+        contact_email=payload.contact_email.strip() if payload.contact_email else None,
+        contact_phone=payload.contact_phone.strip() if payload.contact_phone else None,
+        telegram_chat_id=payload.telegram_chat_id.strip() if payload.telegram_chat_id else None,
+        preferred_channel=payload.preferred_channel.upper() if payload.preferred_channel else "EMAIL",
+        status=payload.status.upper() if payload.status else "APPROVED",
+        notes=payload.notes,
+    )
+    db.add(vendor)
+    db.commit()
+    db.refresh(vendor)
+    return {"success": True, "vendor": jsonable_encoder(vendor)}
+
+
+@router.post("/clients/{client_id}/vendors/import-csv", summary="Import Approved Vendors via CSV")
+async def import_vendors_csv(
+    client_id: str,
+    payload: ImportVendorsCsvPayload,
+    db: Session = Depends(get_db_session),
+    _admin_user: Dict[str, Any] = Depends(require_platform_admin),
+) -> Dict[str, Any]:
+    """Parses and imports vendor records from CSV text for the client's anti-fraud database."""
+    if not payload.csv_content or not payload.csv_content.strip():
+        raise HTTPException(status_code=400, detail="CSV content is empty.")
+
+    reader = csv.DictReader(io.StringIO(payload.csv_content.strip()))
+    imported_count = 0
+    errors: List[str] = []
+
+    for idx, row in enumerate(reader, start=1):
+        v_name = (row.get("vendor_name") or row.get("Vendor Name") or "").strip()
+        if not v_name:
+            errors.append(f"Row {idx}: Missing vendor_name, skipping.")
+            continue
+
+        raw_wht = str(row.get("default_wht_rate") or row.get("wht_rate") or "0.03").replace("%", "").strip()
+        try:
+            wht_val = float(raw_wht)
+            if wht_val > 1.0:
+                wht_val = wht_val / 100.0
+        except Exception:
+            wht_val = 0.03
+
+        # Check existing record
+        existing = db.exec(
+            select(ClientVendor).where(
+                ClientVendor.client_id == client_id,
+                func.lower(ClientVendor.vendor_name) == func.lower(v_name),
+            )
+        ).first()
+
+        if not existing:
+            existing = ClientVendor(client_id=client_id, vendor_name=v_name)
+
+        existing.tin_number = (row.get("tin_number") or row.get("TIN") or existing.tin_number or "").strip() or None
+        existing.bank_name = (row.get("bank_name") or row.get("Bank") or existing.bank_name or "").strip() or None
+        existing.bank_branch = (row.get("bank_branch") or row.get("Branch") or existing.bank_branch or "").strip() or None
+        existing.account_number = (row.get("account_number") or row.get("Account Number") or existing.account_number or "").strip() or None
+        existing.account_name = (row.get("account_name") or row.get("Account Name") or existing.account_name or "").strip() or None
+        existing.momo_number = (row.get("momo_number") or row.get("MoMo Number") or existing.momo_number or "").strip() or None
+        existing.momo_network = (row.get("momo_network") or row.get("Network") or existing.momo_network or "").strip() or None
+        existing.default_wht_rate = wht_val
+        existing.payment_terms = (row.get("payment_terms") or row.get("Terms") or existing.payment_terms or "Net 14").strip()
+        existing.contact_email = (row.get("contact_email") or row.get("Email") or existing.contact_email or "").strip() or None
+        existing.contact_phone = (row.get("contact_phone") or row.get("Phone") or existing.contact_phone or "").strip() or None
+        existing.preferred_channel = (row.get("preferred_channel") or row.get("Channel") or existing.preferred_channel or "EMAIL").strip().upper()
+        existing.status = "APPROVED"
+
+        db.add(existing)
+        imported_count += 1
+
+    db.commit()
+
+    AuditService.log(
+        client_id=client_id,
+        action="VENDOR_MASTER_CSV_IMPORTED",
+        actor_email=_admin_user.get("email", "platform_admin"),
+        details={"client_id": client_id, "imported_count": imported_count, "errors_count": len(errors)},
+    )
+
+    return {
+        "success": True,
+        "client_id": client_id,
+        "imported_count": imported_count,
+        "errors": errors,
+    }
+
+
+@router.post("/agent-fleet/deploy", summary="Deploy Stock Agent to Client Organization")
+async def deploy_stock_agent_to_client(
+    payload: DeployAgentPayload,
+    db: Session = Depends(get_db_session),
+    _admin_user: Dict[str, Any] = Depends(require_platform_admin),
+) -> Dict[str, Any]:
+    """Deploys a stock agent template to a client with multi-channel routing and vendor master bindings."""
+    client = db.exec(select(ClientOrganization).where(ClientOrganization.id == payload.client_id)).first()
+    if not client:
+        raise HTTPException(status_code=404, detail=f"Client organization '{payload.client_id}' not found.")
+
+    template = next((t for t in STOCK_AGENT_CATALOG if t["template_id"] == payload.agent_template_id), None)
+    if not template:
+        raise HTTPException(status_code=400, detail=f"Unknown stock agent template '{payload.agent_template_id}'.")
+
+    section = template["section"]
+    agent_id = f"agent_{client.id}_{slugify_token(payload.agent_template_id)}"
+    agent_name = payload.agent_name or f"{client.name} {template['short_name']}"
+
+    domain = settings.AGENT_EMAIL_DOMAIN or "agents.service4gh.com"
+    c_slug = slugify_token(client.id).replace("_", "-")
+    ag_slug = slugify_token(payload.agent_template_id).replace("_", "-")
+    virtual_email = f"{c_slug}.{ag_slug}@{domain}"
+
+    agent_entry: Dict[str, Any] = {
+        "id": agent_id,
+        "name": agent_name,
+        "section": section,
+        "pipeline_type": section,
+        "template_id": payload.agent_template_id,
+        "autonomy_level": payload.autonomy_level,
+        "preferred_channel": payload.preferred_channel.upper(),
+        "agent_email": virtual_email,
+        "active": True,
+        "is_active": True,
+        "tools": template["default_tools"],
+        "capabilities": template["capabilities"],
+        "custom_prompt": payload.custom_prompt,
+        "deployed_at": get_utc_now().isoformat(),
+        "deployed_by": _admin_user.get("email", "platform_admin"),
+    }
+
+    # Enrich metadata for complete email/whatsapp/telegram webhooks
+    enriched_agent = AgentCommsService.enrich_agent_metadata(client.id, agent_entry, client.custom_config)
+
+    # Upsert into client.agents and client.pipelines
+    current_agents = list(client.agents or [])
+    updated_agents = [a for a in current_agents if a.get("id") != agent_id and a.get("section") != section]
+    updated_agents.append(enriched_agent)
+    client.agents = updated_agents
+    client.pipelines = updated_agents
+    flag_modified(client, "agents")
+    flag_modified(client, "pipelines")
+    db.add(client)
+
+    # Process initial vendors if provided
+    vendors_created = 0
+    if payload.vendors and isinstance(payload.vendors, list):
+        for v in payload.vendors:
+            if not isinstance(v, dict):
+                continue
+            v_name = (v.get("vendor_name") or "").strip()
+            if not v_name:
+                continue
+            v_rec = ClientVendor(
+                client_id=client.id,
+                vendor_name=v_name,
+                tin_number=v.get("tin_number"),
+                bank_name=v.get("bank_name"),
+                bank_branch=v.get("bank_branch"),
+                account_number=v.get("account_number"),
+                account_name=v.get("account_name"),
+                momo_number=v.get("momo_number"),
+                momo_network=v.get("momo_network"),
+                default_wht_rate=float(v.get("default_wht_rate", 0.03)),
+                payment_terms=v.get("payment_terms", "Net 14"),
+                contact_email=v.get("contact_email"),
+                contact_phone=v.get("contact_phone"),
+                preferred_channel=(v.get("preferred_channel") or "EMAIL").upper(),
+                status="APPROVED",
+            )
+            db.add(v_rec)
+            vendors_created += 1
+
+    # Process Telegram space bindings if provided
+    bindings_created = 0
+    if payload.telegram_space_bindings and isinstance(payload.telegram_space_bindings, list):
+        for b in payload.telegram_space_bindings:
+            if not isinstance(b, dict):
+                continue
+            c_chat = str(b.get("chat_id") or "").strip()
+            if not c_chat:
+                continue
+            s_binding = TelegramSpaceBinding(
+                client_id=client.id,
+                chat_id=c_chat,
+                space_type=b.get("space_type", "INTERNAL_CONTROLLER_SPACE"),
+                space_title=b.get("space_title") or f"{client.name} Space",
+                linked_party_id=b.get("linked_party_id"),
+                is_active=True,
+            )
+            db.add(s_binding)
+            bindings_created += 1
+
+    db.commit()
+    db.refresh(client)
+
+    AuditService.log(
+        client_id=client.id,
+        action="STOCK_AGENT_DEPLOYED",
+        actor_email=_admin_user.get("email", "platform_admin"),
+        details={
+            "agent_id": agent_id,
+            "template_id": payload.agent_template_id,
+            "agent_name": agent_name,
+            "virtual_email": virtual_email,
+            "vendors_seeded": vendors_created,
+            "telegram_spaces_bound": bindings_created,
+        },
+    )
+
+    return {
+        "success": True,
+        "message": f"Successfully deployed {agent_name} to {client.name}.",
+        "client_id": client.id,
+        "agent": enriched_agent,
+        "virtual_email": virtual_email,
+        "vendors_seeded": vendors_created,
+        "telegram_spaces_bound": bindings_created,
+    }
+
 
 @router.get("/agent-fleet", summary="Cross-Tenant Autonomous Agent Fleet Directory")
 async def get_global_agent_fleet(

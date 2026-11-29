@@ -32,37 +32,55 @@ class MailjetService:
         html_content: str,
         text_content: Optional[str] = None,
         recipient_name: Optional[str] = None,
+        from_name: Optional[str] = None,
+        reply_to_email: Optional[str] = None,
+        reply_to_name: Optional[str] = None,
+        in_reply_to: Optional[str] = None,
+        references: Optional[str] = None,
     ) -> bool:
         """
         Sends an email using Mailjet REST API v3.1 (preferred) or SMTP fallback.
+        Supports custom From display names, Reply-To addresses, and threading headers.
         """
         # 0. Mock mode handler
         if settings.MOCK_MODE:
-            logger.info(f"[MOCK] Dispatched email with subject '{subject}' to {to_email}")
+            logger.info(f"[MOCK] Dispatched email with subject '{subject}' to {to_email} (Reply-To: {reply_to_email})")
             return True
 
         # 1. Try Mailjet REST API v3.1 if API keys are provided
         if settings.MAILJET_API_KEY and settings.MAILJET_SECRET_KEY and not settings.MOCK_MODE:
             try:
-                payload = {
-                    "Messages": [
+                message_obj: Dict[str, Any] = {
+                    "From": {
+                        "Email": settings.MAILJET_FROM_EMAIL or settings.effective_root_admin_email,
+                        "Name": from_name or settings.MAILJET_FROM_NAME or "S4 Automations Security",
+                    },
+                    "To": [
                         {
-                            "From": {
-                                "Email": settings.MAILJET_FROM_EMAIL or settings.effective_root_admin_email,
-                                "Name": settings.MAILJET_FROM_NAME or "S4 Automations Security",
-                            },
-                            "To": [
-                                {
-                                    "Email": to_email,
-                                    "Name": recipient_name or to_email.split("@")[0],
-                                }
-                            ],
-                            "Subject": subject,
-                            "TextPart": text_content or subject,
-                            "HTMLPart": html_content,
+                            "Email": to_email,
+                            "Name": recipient_name or to_email.split("@")[0],
                         }
-                    ]
+                    ],
+                    "Subject": subject,
+                    "TextPart": text_content or subject,
+                    "HTMLPart": html_content,
                 }
+
+                if reply_to_email:
+                    message_obj["ReplyTo"] = {
+                        "Email": reply_to_email,
+                        "Name": reply_to_name or from_name or "Accounting Agent",
+                    }
+
+                headers_dict: Dict[str, str] = {}
+                if in_reply_to:
+                    headers_dict["In-Reply-To"] = in_reply_to
+                if references:
+                    headers_dict["References"] = references
+                if headers_dict:
+                    message_obj["Headers"] = headers_dict
+
+                payload = {"Messages": [message_obj]}
 
                 async with httpx.AsyncClient(timeout=10.0) as client:
                     response = await client.post(
@@ -72,7 +90,7 @@ class MailjetService:
                     )
 
                 if response.status_code in [200, 201]:
-                    logger.info(f"✅ Dispatched email to {to_email} via Mailjet REST API v3.1 (Status: {response.status_code})")
+                    logger.info(f"Dispatched email to {to_email} via Mailjet REST API v3.1 (Status: {response.status_code})")
                     return True
                 else:
                     logger.warning(f"Mailjet REST API returned error status {response.status_code}: {response.text}. Attempting SMTP fallback...")
@@ -88,8 +106,16 @@ class MailjetService:
             try:
                 msg = MIMEMultipart("alternative")
                 msg["Subject"] = subject
-                msg["From"] = settings.SMTP_FROM or settings.MAILJET_FROM_EMAIL or settings.effective_root_admin_email
+                from_addr = settings.SMTP_FROM or settings.MAILJET_FROM_EMAIL or settings.effective_root_admin_email
+                msg["From"] = f"{from_name} <{from_addr}>" if from_name else from_addr
                 msg["To"] = to_email
+
+                if reply_to_email:
+                    msg["Reply-To"] = f"{reply_to_name} <{reply_to_email}>" if reply_to_name else reply_to_email
+                if in_reply_to:
+                    msg["In-Reply-To"] = in_reply_to
+                if references:
+                    msg["References"] = references
 
                 if text_content:
                     msg.attach(MIMEText(text_content, "plain"))
@@ -98,9 +124,9 @@ class MailjetService:
                 with smtplib.SMTP(smtp_host, settings.SMTP_PORT) as server:
                     server.starttls()
                     server.login(smtp_user, smtp_pass)
-                    server.sendmail(msg["From"], [to_email], msg.as_string())
+                    server.sendmail(from_addr, [to_email], msg.as_string())
 
-                logger.info(f"✅ Dispatched email to {to_email} via Mailjet SMTP ({smtp_host})")
+                logger.info(f"Dispatched email to {to_email} via Mailjet SMTP ({smtp_host})")
                 return True
             except Exception as e:
                 logger.error(f"Mailjet SMTP delivery failed: {e}")

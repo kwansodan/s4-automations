@@ -419,6 +419,53 @@ class FirmTeamMember(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=get_utc_now)
 
 
+class ClientVendor(SQLModel, table=True):
+    """Tracks approved vendor master records for anti-fraud bank validation, statutory tax rates, and communication."""
+    __tablename__ = "client_vendors"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    client_id: str = Field(index=True, description="Client organization slug, e.g. anr_group")
+    vendor_name: str = Field(index=True, description="Legal vendor business name")
+    vendor_code: Optional[str] = Field(default=None, index=True, description="Internal ERP vendor code")
+    tin_number: Optional[str] = Field(default=None, index=True, description="Ghana Revenue Authority Tax ID (TIN)")
+    bank_name: Optional[str] = Field(default=None, description="Approved remittance bank")
+    bank_branch: Optional[str] = Field(default=None, description="Bank branch")
+    account_number: Optional[str] = Field(default=None, description="Approved account number")
+    account_name: Optional[str] = Field(default=None, description="Approved account title")
+    momo_number: Optional[str] = Field(default=None, description="Approved Mobile Money number")
+    momo_network: Optional[str] = Field(default=None, description="MTN, Telecel, or AT")
+    momo_name: Optional[str] = Field(default=None, description="Registered MoMo account name")
+    default_wht_rate: float = Field(default=0.03, description="Default WHT rate: 0.0, 0.03, 0.05, 0.075")
+    payment_terms: str = Field(default="Net 14", description="Payment terms, e.g. Net 14, Net 30, Due on Receipt")
+    contact_email: Optional[str] = Field(default=None, index=True, description="Vendor email address")
+    contact_phone: Optional[str] = Field(default=None, description="Vendor phone or WhatsApp number")
+    telegram_chat_id: Optional[str] = Field(default=None, description="Direct vendor chat ID or group space ID")
+    preferred_channel: str = Field(default="EMAIL", description="Party-elected channel: EMAIL, TELEGRAM, WHATSAPP")
+    status: str = Field(default="APPROVED", index=True, description="APPROVED, PENDING_VERIFICATION, BLOCKED")
+    notes: Optional[str] = Field(default=None, description="Internal vendor compliance notes")
+    created_at: datetime = Field(default_factory=get_utc_now)
+    updated_at: datetime = Field(default_factory=get_utc_now)
+
+
+class TelegramSpaceBinding(SQLModel, table=True):
+    """Maps a Telegram group chat or 1-on-1 chat to a tenant context and space type with Segregation of Duties."""
+    __tablename__ = "telegram_space_bindings"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    client_id: str = Field(index=True, description="Client organization slug, e.g. anr_group")
+    chat_id: str = Field(index=True, description="Telegram chat ID (negative for groups)")
+    space_type: str = Field(
+        default="INTERNAL_CONTROLLER_SPACE",
+        index=True,
+        description="VENDOR_SPACE, CUSTOMER_SPACE, INTERNAL_CONTROLLER_SPACE, EXTERNAL_AUDITOR_SPACE",
+    )
+    linked_party_id: Optional[str] = Field(default=None, description="Linked vendor_id or customer_id")
+    space_title: Optional[str] = Field(default=None, description="Human readable group title")
+    is_active: bool = Field(default=True)
+    created_at: datetime = Field(default_factory=get_utc_now)
+    updated_at: datetime = Field(default_factory=get_utc_now)
+
+
 class LandingPageConfig(SQLModel, table=True):
     """Stores full landing page configuration, visitor access modes, and section toggles."""
     __tablename__ = "landing_page_config"

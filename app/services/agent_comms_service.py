@@ -3,7 +3,7 @@
 import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
-from sqlmodel import Session, select
+from sqlmodel import Session, select, or_
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.config import settings
@@ -207,10 +207,11 @@ class AgentCommsService:
                 if clean_to and clean_to in (ag_email, src_id):
                     return c, ag
 
-        # 2. Local-part prefix matching: e.g. "{client_slug}.{agent_slug}@..."
+        # 2. Local-part prefix matching: e.g. "{client_slug}.{agent_slug}@..." or "{client_slug}+{agent_slug}@..."
         local_part = clean_to.split("@")[0] if "@" in clean_to else clean_to
-        if "." in local_part:
-            prefix_client, prefix_agent = local_part.split(".", 1)
+        base_local = local_part.split("+")[0] if "+" in local_part else local_part
+        if "." in base_local:
+            prefix_client, prefix_agent = base_local.split(".", 1)
             norm_c = slugify_token(prefix_client)
             norm_a = slugify_token(prefix_agent)
             for c in clients:
@@ -221,8 +222,28 @@ class AgentCommsService:
                             norm_a in slugify_token(ag.get("id", ""))
                             or norm_a in slugify_token(ag.get("name", ""))
                             or norm_a == slugify_token(ag.get("section", ""))
+                            or (norm_a in ("ap", "f-ap", "bills", "invoices") and str(ag.get("section", "")).upper() in ("AP", "F_AP"))
+                            or (norm_a in ("ar", "slips", "sales") and str(ag.get("section", "")).upper() in ("AR", "DAILY_SLIPS"))
+                            or (norm_a in ("bank", "treasury", "recon") and str(ag.get("section", "")).upper() == "BANK")
+                            or (norm_a in ("gl", "closing") and str(ag.get("section", "")).upper() == "GL")
+                            or (norm_a in ("fr", "reports") and str(ag.get("section", "")).upper() == "FR")
                         ):
                             return c, ag
+
+                    # Intent fallback if agent not matched directly by slug
+                    combined_text = f"{subject or ''} {body_text or ''}".lower()
+                    if any(k in combined_text for k in ["bill", "vendor", "payable", "supplier", "wht"]):
+                        ap_ag = next((a for a in agents if str(a.get("section", "")).upper() in ("AP", "F_AP")), None)
+                        if ap_ag:
+                            return c, ap_ag
+                    if any(k in combined_text for k in ["slip", "delivery note", "customer", "waybill"]):
+                        ar_ag = next((a for a in agents if str(a.get("section", "")).upper() in ("AR", "DAILY_SLIPS")), None)
+                        if ar_ag:
+                            return c, ar_ag
+                    if any(k in combined_text for k in ["bank", "statement", "momo", "reconcil"]):
+                        bank_ag = next((a for a in agents if str(a.get("section", "")).upper() == "BANK"), None)
+                        if bank_ag:
+                            return c, bank_ag
                     if agents:
                         return c, agents[0]
 
@@ -386,6 +407,37 @@ class AgentCommsService:
         clients = session.exec(select(ClientOrganization)).all()
         if not clients:
             raise ValueError("No client organizations registered.")
+
+        # 0. Check registered TelegramSpaceBinding
+        from app.models.db_models import TelegramSpaceBinding
+        str_chat_id = str(chat_id).strip()
+        binding = session.exec(
+            select(TelegramSpaceBinding).where(
+                TelegramSpaceBinding.chat_id == str_chat_id,
+                TelegramSpaceBinding.is_active == True,
+            )
+        ).first()
+        if binding:
+            matched_c = next((c for c in clients if c.id == binding.client_id), None)
+            if matched_c:
+                agents = cls.sync_client_agents_list(matched_c)
+                if binding.space_type == "VENDOR_SPACE":
+                    ag = next((a for a in agents if str(a.get("section", "")).upper() in ("F_AP", "AP")), None)
+                    if ag:
+                        return matched_c, ag
+                elif binding.space_type == "CUSTOMER_SPACE":
+                    ag = next((a for a in agents if str(a.get("section", "")).upper() in ("AR", "DAILY_SLIPS")), None)
+                    if ag:
+                        return matched_c, ag
+                elif binding.space_type == "EXTERNAL_AUDITOR_SPACE":
+                    ag = next((a for a in agents if str(a.get("section", "")).upper() in ("FR", "GL")), None)
+                    if ag:
+                        return matched_c, ag
+                for ag in agents:
+                    if str(ag.get("section", "")).upper() in ("F_AP", "AP"):
+                        return matched_c, ag
+                if agents:
+                    return matched_c, agents[0]
 
         # 1. Explicit hint
         if client_id_hint:
@@ -1580,29 +1632,67 @@ class AgentCommsService:
 
         reply_text = sanitize_no_em_dash(reply_text)
 
-        # 6. Dispatch External Reply (Email or WhatsApp) if requested
+        # 6. Dispatch External Reply (Email, Telegram, WhatsApp) respecting Party Channel Election
         delivery_info: Dict[str, Any] = {"dispatched": False, "channel": norm_channel}
         reply_subject = f"Re: {subject}" if subject and not subject.lower().startswith("re:") else (
             subject or f"[{agent_name}] Update for {client.name}"
         )
 
+        # Check party election in ClientVendor master
+        target_channel = norm_channel
+        sender_phone: Optional[str] = None
+        sender_chat_id: Optional[str] = None
+
+        from app.models.db_models import ClientVendor
+        matched_vendor = session.exec(
+            select(ClientVendor).where(
+                ClientVendor.client_id == client.id,
+                or_(
+                    ClientVendor.contact_email == sender_address,
+                    ClientVendor.contact_phone == sender_address,
+                    ClientVendor.telegram_chat_id == sender_address,
+                ),
+            )
+        ).first()
+
+        if matched_vendor and matched_vendor.preferred_channel:
+            pref = matched_vendor.preferred_channel.upper()
+            if pref == "TELEGRAM" and (matched_vendor.telegram_chat_id or norm_channel == "TELEGRAM"):
+                target_channel = "TELEGRAM"
+                sender_chat_id = matched_vendor.telegram_chat_id or sender_address
+            elif pref == "WHATSAPP" and (matched_vendor.contact_phone or norm_channel == "WHATSAPP"):
+                target_channel = "WHATSAPP"
+                sender_phone = matched_vendor.contact_phone or sender_address
+            elif pref == "EMAIL" and (matched_vendor.contact_email or "@" in sender_address):
+                target_channel = "EMAIL"
+
+        msg_id_header = (headers or {}).get("message-id")
+        ref_header = (headers or {}).get("references") or msg_id_header
+        reply_to_email = str(agent.get("agent_email") or recipient_address)
+        from_display_name = f"{agent_name} ({client.name})"
+
         if send_external_reply:
-            if norm_channel == "EMAIL" and "@" in sender_address:
+            if target_channel == "EMAIL" and ("@" in sender_address or (matched_vendor and matched_vendor.contact_email)):
+                target_email = sender_address if "@" in sender_address else (matched_vendor.contact_email if matched_vendor else sender_address)
                 html_reply = cls._format_email_reply_html(
                     client_name=client.name,
                     agent_name=agent_name,
-                    agent_email=str(agent.get("agent_email") or recipient_address),
+                    agent_email=reply_to_email,
                     reply_text=reply_text,
                     learned_entries=learned_entries,
                 )
                 sent_ok = await MailjetService.send_email(
-                    to_email=sender_address,
+                    to_email=target_email,
                     subject=reply_subject,
                     html_content=html_reply,
                     text_content=reply_text,
+                    from_name=from_display_name,
+                    reply_to_email=reply_to_email,
+                    in_reply_to=msg_id_header,
+                    references=ref_header,
                 )
-                delivery_info = {"dispatched": sent_ok, "channel": "EMAIL", "to": sender_address}
-            elif norm_channel == "WHATSAPP":
+                delivery_info = {"dispatched": sent_ok, "channel": "EMAIL", "to": target_email}
+            elif target_channel == "WHATSAPP":
                 custom_cfg = client.custom_config or {}
                 wa_cfg = dict(custom_cfg.get("whatsapp_config") or {})
                 if agent.get("whatsapp_mode"):
@@ -1611,17 +1701,19 @@ class AgentCommsService:
                     wa_cfg["whatsapp_phone_number"] = agent.get("whatsapp_phone_number")
                 if agent.get("whatsapp_phone_number_id"):
                     wa_cfg["whatsapp_phone_number_id"] = agent.get("whatsapp_phone_number_id")
+                dest_phone = sender_phone or sender_address
                 wa_res = await WhatsAppService.send_message(
-                    to_phone=sender_address,
+                    to_phone=dest_phone,
                     message_text=reply_text,
                     tenant_whatsapp_config=wa_cfg,
                 )
                 delivery_info = {"dispatched": wa_res.get("delivered", True), "channel": "WHATSAPP", **wa_res}
-            elif norm_channel == "TELEGRAM":
+            elif target_channel == "TELEGRAM":
                 from app.services.telegram_service import TelegramService
                 tg = TelegramService()
+                dest_chat = sender_chat_id or sender_address
                 tg_res = await tg.send_message(
-                    chat_id=sender_address,
+                    chat_id=dest_chat,
                     text=reply_text,
                 )
                 delivery_info = {"dispatched": tg_res.get("ok", True), "channel": "TELEGRAM", **tg_res}
@@ -1664,6 +1756,7 @@ class AgentCommsService:
 
         learned_dumped = [e.model_dump(mode="json") for e in learned_entries]
         return {
+            "success": True,
             "client_id": client.id,
             "client_name": client.name,
             "agent_id": agent_id,

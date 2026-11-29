@@ -35,6 +35,9 @@ import type {
   GatewayHealthData,
   AdminAuditLogEntry,
   TenantTelemetryBreakdown,
+  StockAgentTemplate,
+  ClientVendorRecord,
+  DeployStockAgentPayload,
 } from '../types/admin';
 
 const DIRECT_BACKEND_URL = 'https://autapi.service4gh.com';
@@ -3631,6 +3634,81 @@ export async function fetchAdminGatewayHealth(): Promise<GatewayHealthData> {
     headers: getAuthHeaders(),
   });
   return handleResponse(res, 'Fetch gateway health');
+}
+
+export async function fetchStockAgentCatalog(): Promise<{
+  total_templates: number;
+  templates: StockAgentTemplate[];
+  virtual_email_domain: string;
+}> {
+  const res = await resilientFetch(`/api/v1/admin/agent-catalog`, {
+    headers: getAuthHeaders(),
+  });
+  return handleResponse(res, 'Fetch stock agent catalog');
+}
+
+export async function downloadVendorMasterTemplate(clientId: string): Promise<string> {
+  const res = await resilientFetch(`/api/v1/admin/clients/${clientId}/vendors/template`, {
+    headers: getAuthHeaders(),
+  });
+  if (!res.ok) {
+    throw new Error(`Failed to download vendor template: ${res.statusText}`);
+  }
+  return res.text();
+}
+
+export async function fetchClientVendors(clientId: string): Promise<{
+  client_id: string;
+  total: number;
+  vendors: ClientVendorRecord[];
+}> {
+  const res = await resilientFetch(`/api/v1/admin/clients/${clientId}/vendors`, {
+    headers: getAuthHeaders(),
+  });
+  return handleResponse(res, 'Fetch client vendors');
+}
+
+export async function createClientVendor(clientId: string, payload: Partial<ClientVendorRecord>): Promise<{
+  success: boolean;
+  vendor: ClientVendorRecord;
+}> {
+  const res = await resilientFetch(`/api/v1/admin/clients/${clientId}/vendors`, {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload),
+  });
+  return handleResponse(res, 'Create vendor record');
+}
+
+export async function importVendorsCsv(clientId: string, csvContent: string): Promise<{
+  success: boolean;
+  client_id: string;
+  imported_count: number;
+  errors: string[];
+}> {
+  const res = await resilientFetch(`/api/v1/admin/clients/${clientId}/vendors/import-csv`, {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ csv_content: csvContent }),
+  });
+  return handleResponse(res, 'Import vendors CSV');
+}
+
+export async function deployStockAgent(payload: DeployStockAgentPayload): Promise<{
+  success: boolean;
+  message: string;
+  client_id: string;
+  agent: any;
+  virtual_email: string;
+  vendors_seeded: number;
+  telegram_spaces_bound: number;
+}> {
+  const res = await resilientFetch(`/api/v1/admin/agent-fleet/deploy`, {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload),
+  });
+  return handleResponse(res, 'Deploy stock agent');
 }
 
 export async function fetchAdminAuditLogs(params?: {

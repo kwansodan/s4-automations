@@ -188,8 +188,33 @@ async def inbound_agent_email_webhook(
         or raw_data.get("html")
         or subject
     ).strip()
-    attachments = list(raw_data.get("attachments")) if isinstance(raw_data.get("attachments"), list) else []
-    attachments.extend(multipart_attachments)
+    raw_attachments = (
+        raw_data.get("Attachments")
+        or raw_data.get("attachments")
+        or []
+    )
+    if not isinstance(raw_attachments, list):
+        raw_attachments = []
+
+    normalized_attachments: List[Dict[str, Any]] = []
+    for att in raw_attachments:
+        if not isinstance(att, dict):
+            continue
+        b64 = att.get("Base64Content") or att.get("content_base64") or att.get("data_base64")
+        raw_bytes = att.get("content_bytes")
+        if not raw_bytes and b64 and isinstance(b64, str):
+            try:
+                import base64 as _b64
+                raw_bytes = _b64.b64decode(b64)
+            except Exception as b64_err:
+                logger.warning(f"Failed decoding base64 email attachment: {b64_err}")
+        normalized_attachments.append({
+            "filename": att.get("Filename") or att.get("filename") or att.get("name") or "attachment.bin",
+            "content_type": att.get("ContentType") or att.get("content_type") or "application/octet-stream",
+            "content_bytes": raw_bytes,
+            "size_bytes": len(raw_bytes) if raw_bytes else att.get("size_bytes", 0),
+        })
+    normalized_attachments.extend(multipart_attachments)
 
     raw_headers = raw_data.get("headers") or raw_data.get("Headers") or {}
     normalized_headers: Dict[str, str] = {}
@@ -205,6 +230,15 @@ async def inbound_agent_email_webhook(
     for rk, rv in request.headers.items():
         if str(rk).lower() not in normalized_headers:
             normalized_headers[str(rk).lower()] = str(rv)
+
+    # Capture incoming Message-Id for threading
+    incoming_msg_id = (
+        normalized_headers.get("message-id")
+        or normalized_headers.get("message_id")
+        or str(raw_data.get("Message-ID") or raw_data.get("Message-Id") or "")
+    )
+    if incoming_msg_id and "message-id" not in normalized_headers:
+        normalized_headers["message-id"] = incoming_msg_id
 
     try:
         client, agent = AgentCommsService.resolve_agent_by_email(
@@ -227,7 +261,160 @@ async def inbound_agent_email_webhook(
         recipient_address=recipient or str(agent.get("agent_email")),
         body_text=body_text,
         subject=subject,
-        attachments=attachments,
+        attachments=normalized_attachments,
+        headers=normalized_headers,
+        send_external_reply=True,
+    )
+    return {"success": True, "status": "PROCESSED", **result}
+
+
+@router.post("/webhooks/email/{client_id}", summary="Tenant-Dedicated Inbound Email Webhook")
+async def inbound_tenant_email_webhook(
+    client_id: str,
+    request: Request,
+    db: Session = Depends(get_db_session),
+) -> Dict[str, Any]:
+    """Receives inbound emails dedicated to a specific client tenant organization."""
+    return await _handle_dedicated_email_inbound(request=request, db=db, client_id=client_id, agent_id=None)
+
+
+@router.post("/webhooks/email/{client_id}/{agent_id}", summary="Agent-Dedicated Inbound Email Webhook")
+async def inbound_specific_agent_email_webhook(
+    client_id: str,
+    agent_id: str,
+    request: Request,
+    db: Session = Depends(get_db_session),
+) -> Dict[str, Any]:
+    """Receives inbound emails dedicated to a specific agent instance within a tenant."""
+    return await _handle_dedicated_email_inbound(request=request, db=db, client_id=client_id, agent_id=agent_id)
+
+
+async def _handle_dedicated_email_inbound(
+    request: Request,
+    db: Session,
+    client_id: str,
+    agent_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Helper for routing tenant and agent dedicated email webhooks."""
+    ct = (request.headers.get("content-type") or "").lower()
+    raw_data: Dict[str, Any] = {}
+    multipart_attachments: List[Dict[str, Any]] = []
+    if "multipart" in ct or "form" in ct:
+        form = await request.form()
+        for k, v in form.items():
+            if isinstance(v, (str, int, float)):
+                raw_data[k] = v
+            elif hasattr(v, "read"):
+                try:
+                    file_bytes = await v.read()
+                    multipart_attachments.append({
+                        "filename": getattr(v, "filename", None) or f"{k}.bin",
+                        "content_type": getattr(v, "content_type", None) or "application/octet-stream",
+                        "content_bytes": file_bytes,
+                    })
+                except Exception as att_err:
+                    logger.warning(f"Failed reading multipart email attachment '{k}': {att_err}")
+    else:
+        try:
+            raw_data = await request.json()
+        except Exception:
+            raw_data = {}
+
+    raw_data["client_id"] = client_id
+    if agent_id:
+        raw_data["agent_id"] = agent_id
+
+    sender = str(
+        raw_data.get("from_email")
+        or raw_data.get("from")
+        or raw_data.get("sender")
+        or raw_data.get("From")
+        or raw_data.get("Sender")
+        or "accountant@service4gh.com"
+    ).strip()
+    recipient = str(
+        raw_data.get("to_email")
+        or raw_data.get("to")
+        or raw_data.get("recipient")
+        or raw_data.get("To")
+        or raw_data.get("Recipient")
+        or ""
+    ).strip()
+    subject = str(raw_data.get("subject") or raw_data.get("Subject") or "Agent Inquiry").strip()
+    body_text = str(
+        raw_data.get("text")
+        or raw_data.get("body_text")
+        or raw_data.get("Text-part")
+        or raw_data.get("plain")
+        or raw_data.get("html")
+        or subject
+    ).strip()
+
+    raw_attachments = raw_data.get("Attachments") or raw_data.get("attachments") or []
+    normalized_attachments: List[Dict[str, Any]] = []
+    for att in (raw_attachments if isinstance(raw_attachments, list) else []):
+        if not isinstance(att, dict):
+            continue
+        b64 = att.get("Base64Content") or att.get("content_base64")
+        raw_bytes = att.get("content_bytes")
+        if not raw_bytes and b64 and isinstance(b64, str):
+            try:
+                import base64 as _b64
+                raw_bytes = _b64.b64decode(b64)
+            except Exception as b64_err:
+                logger.warning(f"Failed decoding base64 attachment: {b64_err}")
+        normalized_attachments.append({
+            "filename": att.get("Filename") or att.get("filename") or "attachment.bin",
+            "content_type": att.get("ContentType") or att.get("content_type") or "application/octet-stream",
+            "content_bytes": raw_bytes,
+            "size_bytes": len(raw_bytes) if raw_bytes else att.get("size_bytes", 0),
+        })
+    normalized_attachments.extend(multipart_attachments)
+
+    raw_headers = raw_data.get("headers") or raw_data.get("Headers") or {}
+    normalized_headers: Dict[str, str] = {}
+    if isinstance(raw_headers, dict):
+        normalized_headers = {str(k).lower(): str(v) for k, v in raw_headers.items()}
+    elif isinstance(raw_headers, list):
+        for h in raw_headers:
+            if isinstance(h, dict):
+                k = h.get("Name") or h.get("name") or h.get("key")
+                v = h.get("Value") or h.get("value")
+                if k:
+                    normalized_headers[str(k).lower()] = str(v)
+    for rk, rv in request.headers.items():
+        if str(rk).lower() not in normalized_headers:
+            normalized_headers[str(rk).lower()] = str(rv)
+
+    incoming_msg_id = (
+        normalized_headers.get("message-id")
+        or str(raw_data.get("Message-ID") or raw_data.get("Message-Id") or "")
+    )
+    if incoming_msg_id and "message-id" not in normalized_headers:
+        normalized_headers["message-id"] = incoming_msg_id
+
+    try:
+        client, agent = AgentCommsService.resolve_agent_by_email(
+            session=db,
+            recipient_email=recipient,
+            subject=subject,
+            body_text=body_text,
+            client_id_hint=client_id,
+            agent_id_hint=agent_id,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+    result = await AgentCommsService.process_inbound_agent_message(
+        session=db,
+        client=client,
+        agent=agent,
+        channel="EMAIL",
+        sender_address=sender,
+        recipient_address=recipient or str(agent.get("agent_email")),
+        body_text=body_text,
+        subject=subject,
+        attachments=normalized_attachments,
         headers=normalized_headers,
         send_external_reply=True,
     )
@@ -505,6 +692,46 @@ async def _handle_telegram_inbound(
     text = message.get("text") or message.get("caption") or ""
     sender_user = message.get("from", {}) or {}
     sender_name = sender_user.get("first_name") or sender_user.get("username") or str(chat_id)
+
+    # 1. Handle conversational space binding command: /bind <client_id> <space_type> [party_id]
+    clean_text = text.strip()
+    if clean_text.startswith("/bind"):
+        parts = clean_text.split()
+        if len(parts) >= 3:
+            b_client_id = parts[1].strip()
+            b_space_type = parts[2].strip().upper()
+            b_party = parts[3].strip() if len(parts) >= 4 else None
+            valid_spaces = ["VENDOR_SPACE", "CUSTOMER_SPACE", "INTERNAL_CONTROLLER_SPACE", "EXTERNAL_AUDITOR_SPACE"]
+            if b_space_type not in valid_spaces:
+                await tg.send_message(
+                    chat_id,
+                    f"Invalid space type. Must be one of: {', '.join(valid_spaces)}"
+                )
+                return {"ok": False, "error": "Invalid space type"}
+            from app.models.db_models import TelegramSpaceBinding
+            binding = db.exec(
+                select(TelegramSpaceBinding).where(TelegramSpaceBinding.chat_id == str(chat_id).strip())
+            ).first()
+            if not binding:
+                binding = TelegramSpaceBinding(chat_id=str(chat_id).strip(), client_id=b_client_id)
+            binding.client_id = b_client_id
+            binding.space_type = b_space_type
+            binding.linked_party_id = b_party
+            binding.space_title = chat.get("title") or f"{b_client_id} Space"
+            binding.is_active = True
+            db.add(binding)
+            db.commit()
+            await tg.send_message(
+                chat_id,
+                f"Space successfully bound to client '<b>{b_client_id}</b>' as <b>{b_space_type}</b>."
+            )
+            return {"ok": True, "action": "bound", "client_id": b_client_id, "space_type": b_space_type}
+        else:
+            await tg.send_message(
+                chat_id,
+                "Usage: <code>/bind &lt;client_id&gt; &lt;space_type&gt; [party_id]</code>\nValid Spaces: VENDOR_SPACE, CUSTOMER_SPACE, INTERNAL_CONTROLLER_SPACE, EXTERNAL_AUDITOR_SPACE"
+            )
+            return {"ok": False, "error": "Invalid /bind command format"}
 
     # Check for document or photo
     doc = message.get("document")

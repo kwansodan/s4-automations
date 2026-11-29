@@ -1,14 +1,32 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import {
   Activity,
+  AlertCircle,
+  ArrowLeft,
+  ArrowRight,
+  BarChart3,
   Bot,
+  Building2,
+  Check,
   CheckCircle2,
+  Copy,
+  Download,
+  ExternalLink,
+  FileSpreadsheet,
+  FileText,
+  Landmark,
   Mail,
   MessageSquare,
   Play,
+  Plus,
+  Receipt,
   RefreshCw,
+  Scale,
   Server,
   ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  Upload,
   X,
 } from 'lucide-react';
 import {
@@ -16,6 +34,10 @@ import {
   fetchAdminAgentMessages,
   fetchAdminAgentRuns,
   fetchAdminGatewayHealth,
+  fetchStockAgentCatalog,
+  downloadVendorMasterTemplate,
+  importVendorsCsv,
+  deployStockAgent,
   triggerAgentHeartbeat,
 } from '../../lib/api';
 import type {
@@ -23,14 +45,18 @@ import type {
   AdminAgentMessageEntry,
   AdminAgentRunEntry,
   GatewayHealthData,
+  StockAgentTemplate,
+  DeployStockAgentPayload,
 } from '../../types/admin';
 import { useAutomation } from '../../context/AutomationContext';
 
 export const AdminAgentFleetTab: React.FC = () => {
   const { addLog } = useAutomation();
 
-  const [subView, setSubView] = useState<'fleet' | 'runs' | 'messages' | 'gateways'>('fleet');
+  const [subView, setSubView] = useState<'fleet' | 'catalog' | 'runs' | 'messages' | 'gateways'>('fleet');
   const [fleet, setFleet] = useState<AdminAgentFleetEntry[]>([]);
+  const [catalog, setCatalog] = useState<StockAgentTemplate[]>([]);
+  const [virtualDomain, setVirtualDomain] = useState('agents.service4gh.com');
   const [runs, setRuns] = useState<AdminAgentRunEntry[]>([]);
   const [messages, setMessages] = useState<AdminAgentMessageEntry[]>([]);
   const [gatewayHealth, setGatewayHealth] = useState<GatewayHealthData | null>(null);
@@ -44,17 +70,47 @@ export const AdminAgentFleetTab: React.FC = () => {
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
 
+  // Deployment Wizard State
+  const [isDeployModalOpen, setIsDeployModalOpen] = useState(false);
+  const [deployStep, setDeployStep] = useState<1 | 2 | 3 | 4 | 5>(1);
+  const [selectedTemplate, setSelectedTemplate] = useState<StockAgentTemplate | null>(null);
+  const [deployClientId, setDeployClientId] = useState('');
+  const [deployAgentName, setDeployAgentName] = useState('');
+  const [deployAutonomy, setDeployAutonomy] = useState('semi_autonomous');
+  const [deployChannel, setDeployChannel] = useState('EMAIL');
+  const [deployCustomPrompt, setDeployCustomPrompt] = useState('');
+  const [vendorCsvText, setVendorCsvText] = useState('');
+  const [isImportingVendors, setIsImportingVendors] = useState(false);
+  const [importedVendorCount, setImportedVendorCount] = useState(0);
+  const [telegramChatId, setTelegramChatId] = useState('');
+  const [telegramSpaceType, setTelegramSpaceType] = useState('INTERNAL_CONTROLLER_SPACE');
+  const [isDeploying, setIsDeploying] = useState(false);
+  const [deploySuccessReceipt, setDeploySuccessReceipt] = useState<any | null>(null);
+  const [copiedText, setCopiedText] = useState<string | null>(null);
+
+  // Distinct clients from fleet
+  const distinctClients = Array.from(
+    new Map(
+      fleet
+        .filter((a) => a.client_id)
+        .map((a) => [a.client_id, { id: a.client_id, name: a.client_name || a.client_id }])
+    ).values()
+  );
+
   const loadAll = useCallback(async () => {
     setIsLoading(true);
     setError('');
     try {
-      const [fleetRes, runsRes, msgRes, gwRes] = await Promise.all([
+      const [fleetRes, catalogRes, runsRes, msgRes, gwRes] = await Promise.all([
         fetchAdminAgentFleet(),
+        fetchStockAgentCatalog().catch(() => ({ total_templates: 0, templates: [], virtual_email_domain: 'agents.service4gh.com' })),
         fetchAdminAgentRuns({ status_filter: statusFilter || undefined, limit: 60 }),
         fetchAdminAgentMessages({ channel: channelFilter || undefined, limit: 60 }),
         fetchAdminGatewayHealth(),
       ]);
       setFleet(fleetRes.agents || []);
+      setCatalog(catalogRes.templates || []);
+      setVirtualDomain(catalogRes.virtual_email_domain || 'agents.service4gh.com');
       setRuns(runsRes.runs || []);
       setMessages(msgRes.messages || []);
       setGatewayHealth(gwRes);
@@ -85,6 +141,114 @@ export const AdminAgentFleetTab: React.FC = () => {
     }
   };
 
+  const handleCopy = (text: string) => {
+    navigator.clipboard.writeText(text);
+    setCopiedText(text);
+    setTimeout(() => setCopiedText(null), 2000);
+  };
+
+  const handleDownloadTemplate = async () => {
+    try {
+      const csv = await downloadVendorMasterTemplate(deployClientId || 'client');
+      const blob = new Blob([csv], { type: 'text/csv' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `vendor_import_template_${deployClientId || 'client'}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err: any) {
+      setError(err.message || 'Failed downloading vendor template.');
+    }
+  };
+
+  const handleImportCsv = async () => {
+    if (!vendorCsvText.trim()) return;
+    setIsImportingVendors(true);
+    setError('');
+    try {
+      const res = await importVendorsCsv(deployClientId || 'anr_group', vendorCsvText);
+      setImportedVendorCount(res.imported_count);
+      setNotice(`Successfully imported ${res.imported_count} approved vendor records.`);
+    } catch (err: any) {
+      setError(err.message || 'Failed importing vendor records from CSV.');
+    } finally {
+      setIsImportingVendors(false);
+    }
+  };
+
+  const openDeployWizard = (tmpl?: StockAgentTemplate) => {
+    const t = tmpl || catalog[0] || null;
+    setSelectedTemplate(t);
+    setDeployStep(1);
+    setDeploySuccessReceipt(null);
+    setVendorCsvText('');
+    setImportedVendorCount(0);
+    setTelegramChatId('');
+    setTelegramSpaceType('INTERNAL_CONTROLLER_SPACE');
+
+    const firstClient = distinctClients[0];
+    const initialClientId = firstClient ? firstClient.id : 'anr_group';
+    const initialClientName = firstClient ? firstClient.name : 'ANR Group';
+    setDeployClientId(initialClientId);
+    setDeployAgentName(`${initialClientName} ${t?.short_name || 'Agent'}`);
+    setDeployAutonomy(t?.default_autonomy || 'semi_autonomous');
+    setDeployChannel(t?.suggested_channels[0] || 'EMAIL');
+    setIsDeployModalOpen(true);
+  };
+
+  const handleExecuteDeploy = async () => {
+    if (!selectedTemplate || !deployClientId) return;
+    setIsDeploying(true);
+    setError('');
+    try {
+      const payload: DeployStockAgentPayload = {
+        client_id: deployClientId,
+        agent_template_id: selectedTemplate.template_id,
+        agent_name: deployAgentName || undefined,
+        autonomy_level: deployAutonomy,
+        preferred_channel: deployChannel,
+        custom_prompt: deployCustomPrompt || undefined,
+      };
+
+      if (telegramChatId.trim()) {
+        payload.telegram_space_bindings = [
+          {
+            chat_id: telegramChatId.trim(),
+            space_type: telegramSpaceType,
+            space_title: `${deployAgentName} Telegram Space`,
+          },
+        ];
+      }
+
+      const res = await deployStockAgent(payload);
+      setDeploySuccessReceipt(res);
+      addLog('success', `Deployed ${res.agent?.name} to client ${deployClientId}`);
+      await loadAll();
+    } catch (err: any) {
+      setError(err.message || 'Deployment failed.');
+    } finally {
+      setIsDeploying(false);
+    }
+  };
+
+  const getTemplateIcon = (iconName: string) => {
+    switch (iconName) {
+      case 'Receipt':
+        return Receipt;
+      case 'FileSpreadsheet':
+        return FileSpreadsheet;
+      case 'Landmark':
+        return Landmark;
+      case 'Scale':
+        return Scale;
+      case 'BarChart3':
+        return BarChart3;
+      default:
+        return Bot;
+    }
+  };
+
   const runBadge = (status: string) => {
     const s = (status || '').toUpperCase();
     if (s === 'COMPLETED' || s === 'SUCCESS') {
@@ -99,6 +263,12 @@ export const AdminAgentFleetTab: React.FC = () => {
     return 'bg-slate-100 text-slate-700 border-[#E2E8F0]';
   };
 
+  const formatVirtualEmailPreview = (cid: string, tmplId: string) => {
+    const cSlug = (cid || 'client').replace(/_/g, '-').toLowerCase();
+    const aSlug = (tmplId || 'agent').replace(/_/g, '-').toLowerCase();
+    return `${cSlug}.${aSlug}@${virtualDomain}`;
+  };
+
   return (
     <div className="space-y-5 animate-in fade-in duration-200">
       {/* Top Toolbar */}
@@ -106,15 +276,22 @@ export const AdminAgentFleetTab: React.FC = () => {
         <div>
           <h2 className="text-base font-bold text-[#0F172A]">Global AI Agent Fleet Monitor</h2>
           <p className="text-xs text-[#64748B] mt-0.5">
-            Monitor autonomous agent identities, ReAct tool traces, inbound/outbound threads, and webhook readiness.
+            Monitor autonomous agent identities, ReAct tool traces, inbound/outbound threads, and stock agent deployments.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <button
+            onClick={() => openDeployWizard()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer shadow-xs transition"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            + Deploy Agent to Client
+          </button>
+          <button
             onClick={() => handleTriggerHeartbeat()}
             disabled={isTriggering}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold cursor-pointer disabled:opacity-60 transition"
           >
             <Play className={`w-3.5 h-3.5 ${isTriggering ? 'animate-pulse' : ''}`} />
             {isTriggering ? 'Running Fleet Sweep...' : 'Trigger Heartbeat Sweep'}
@@ -122,7 +299,7 @@ export const AdminAgentFleetTab: React.FC = () => {
           <button
             onClick={loadAll}
             disabled={isLoading}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 border border-[#E2E8F0] text-xs font-semibold text-[#0F172A] cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 border border-[#E2E8F0] text-xs font-semibold text-[#0F172A] cursor-pointer transition"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
             Refresh
@@ -133,9 +310,10 @@ export const AdminAgentFleetTab: React.FC = () => {
       {/* Sub-view Pills */}
       <div className="flex flex-wrap items-center gap-2">
         {[
-          { id: 'fleet', label: `Agent Fleet (${fleet.length})`, icon: Bot },
+          { id: 'fleet', label: `Active Deployments (${fleet.length})`, icon: Bot },
+          { id: 'catalog', label: `Stock Agent Catalog (${catalog.length || 5})`, icon: Sparkles },
           { id: 'runs', label: `Execution Runs (${runs.length})`, icon: Activity },
-          { id: 'messages', label: `Comms Feed (${messages.length})`, icon: MessageSquare },
+          { id: 'messages', label: `Multi-Channel Logs (${messages.length})`, icon: MessageSquare },
           { id: 'gateways', label: 'Email & WhatsApp Gateways', icon: Server },
         ].map((tab) => {
           const Icon = tab.icon;
@@ -170,91 +348,93 @@ export const AdminAgentFleetTab: React.FC = () => {
         </div>
       )}
 
-      {/* SUBVIEW 1: Fleet Registry */}
+      {/* SUBVIEW 1: Active Fleet Registry */}
       {subView === 'fleet' && (
         <div className="bg-white rounded-2xl border border-[#E2E8F0] p-5 shadow-xs overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-[#E2E8F0] text-[11px] font-bold uppercase tracking-wider text-[#64748B] font-mono">
                 <th className="py-2.5 pr-4">Client / Tenant</th>
-                <th className="py-2.5 pr-4">Agent Persona &amp; Channel Identity</th>
-                <th className="py-2.5 pr-4">Status &amp; Mode</th>
-                <th className="py-2.5 pr-4">Telemetry</th>
-                <th className="py-2.5 pr-4">Last Run</th>
+                <th className="py-2.5 pr-4">Agent Persona &amp; Virtual Inbound Email</th>
+                <th className="py-2.5 pr-4">Section &amp; Channels</th>
+                <th className="py-2.5 pr-4">Autonomy Mode</th>
+                <th className="py-2.5 pr-4">Runs (7d)</th>
                 <th className="py-2.5 text-right">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E2E8F0] text-xs">
               {fleet.map((agent) => (
-                <tr key={agent.client_id} className="hover:bg-[#F8FAFC]">
+                <tr key={`${agent.client_id}_${agent.id}`} className="hover:bg-[#F8FAFC]">
                   <td className="py-3 pr-4">
                     <div className="font-semibold text-[#0F172A]">{agent.client_name}</div>
                     <div className="text-[11px] text-[#64748B]">{agent.organization_name}</div>
                   </td>
                   <td className="py-3 pr-4">
                     <div className="font-medium text-[#0F172A]">
-                      {agent.agent_persona_name || 'S4 Autonomous Copilot'}
+                      {agent.name || agent.agent_persona_name || 'Autonomous Agent'}
                     </div>
-                    <div className="text-[11px] font-mono text-[#64748B]">
-                      {agent.agent_email || 'No email assigned'}
-                      {agent.agent_whatsapp_number ? ` | ${agent.agent_whatsapp_number}` : ''}
-                    </div>
-                  </td>
-                  <td className="py-3 pr-4 whitespace-nowrap">
-                    <span
-                      className={`inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
-                        agent.agent_enabled
-                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                          : 'bg-slate-100 text-slate-600 border-[#E2E8F0]'
-                      }`}
-                    >
-                      {agent.agent_enabled ? 'ACTIVE' : 'PAUSED'}
-                    </span>
-                    <div className="text-[10px] font-mono text-[#64748B] mt-1">
-                      {agent.agent_autonomy_mode || 'DRAFT_FIRST'}
-                    </div>
-                  </td>
-                  <td className="py-3 pr-4 font-mono text-[11px] text-[#64748B]">
-                    <div>
-                      {agent.total_runs} runs ({agent.failed_runs} failed)
-                    </div>
-                    <div>
-                      In: {agent.inbound_messages} / Out: {agent.outbound_messages}
+                    <div className="flex items-center gap-1.5 mt-0.5">
+                      <span className="text-[11px] font-mono text-[#0284C7] bg-sky-50 px-2 py-0.5 rounded border border-[#BAE6FD]">
+                        {agent.agent_email || 'No email assigned'}
+                      </span>
+                      {agent.agent_email && (
+                        <button
+                          onClick={() => handleCopy(agent.agent_email!)}
+                          title="Copy dedicated email"
+                          className="p-1 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+                        >
+                          {copiedText === agent.agent_email ? (
+                            <Check className="w-3 h-3 text-emerald-600" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                        </button>
+                      )}
                     </div>
                   </td>
                   <td className="py-3 pr-4">
-                    {agent.last_run ? (
-                      <div>
-                        <span
-                          className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold border ${runBadge(
-                            agent.last_run.status
-                          )}`}
-                        >
-                          {agent.last_run.status}
-                        </span>
-                        <div className="text-[11px] text-[#64748B] mt-0.5 max-w-[200px] truncate">
-                          {agent.last_run.summary || agent.last_run.trigger_type}
-                        </div>
-                      </div>
-                    ) : (
-                      <span className="text-[11px] text-[#64748B]">No runs yet</span>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold font-mono uppercase bg-slate-100 text-slate-700 border border-slate-200">
+                        {agent.section || 'AR'}
+                      </span>
+                      <span className="text-[10px] text-slate-500 font-mono">
+                        {agent.preferred_channel || 'EMAIL'}
+                      </span>
+                    </div>
+                  </td>
+                  <td className="py-3 pr-4">
+                    <span className="text-[11px] font-medium text-slate-700 capitalize">
+                      {(agent.autonomy_level || 'semi_autonomous').replace('_', ' ')}
+                    </span>
+                  </td>
+                  <td className="py-3 pr-4">
+                    <div className="font-mono text-[11px] text-[#0F172A]">
+                      {agent.runs_7d || 0} runs
+                      {Boolean(agent.failed_7d && agent.failed_7d > 0) && (
+                        <span className="text-rose-600 ml-1">({agent.failed_7d} failed)</span>
+                      )}
+                    </div>
+                    {agent.latest_run_status && (
+                      <span className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-bold border mt-0.5 ${runBadge(agent.latest_run_status)}`}>
+                        {agent.latest_run_status}
+                      </span>
                     )}
                   </td>
-                  <td className="py-3 text-right whitespace-nowrap">
+                  <td className="py-3 text-right">
                     <button
                       onClick={() => handleTriggerHeartbeat(agent.client_id)}
                       disabled={isTriggering}
-                      className="px-2.5 py-1 rounded-lg bg-[#F0F9FF] hover:bg-sky-100 text-[#0284C7] border border-[#BAE6FD] text-[11px] font-semibold cursor-pointer"
+                      className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-semibold cursor-pointer transition"
                     >
-                      Force Run
+                      Sweep
                     </button>
                   </td>
                 </tr>
               ))}
-              {fleet.length === 0 && !isLoading && (
+              {fleet.length === 0 && (
                 <tr>
-                  <td colSpan={6} className="py-8 text-center text-xs text-[#64748B]">
-                    No client workspaces found.
+                  <td colSpan={6} className="py-8 text-center text-slate-400">
+                    No active agent instances deployed yet. Open the Stock Agent Catalog to deploy.
                   </td>
                 </tr>
               )}
@@ -263,69 +443,164 @@ export const AdminAgentFleetTab: React.FC = () => {
         </div>
       )}
 
-      {/* SUBVIEW 2: Execution Runs & ReAct Traces */}
-      {subView === 'runs' && (
-        <div className="bg-white rounded-2xl border border-[#E2E8F0] p-5 shadow-xs space-y-4">
-          <div className="flex items-center justify-between gap-3">
-            <h3 className="text-sm font-bold text-[#0F172A]">ReAct Execution Runs</h3>
-            <select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              className="px-3 py-1.5 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] text-xs font-semibold text-[#0F172A]"
-            >
-              <option value="">All Statuses</option>
-              <option value="COMPLETED">COMPLETED</option>
-              <option value="FAILED">FAILED</option>
-              <option value="RUNNING">RUNNING</option>
-            </select>
+      {/* SUBVIEW 2: Stock Agent Catalog & Library */}
+      {subView === 'catalog' && (
+        <div className="space-y-4">
+          <div className="bg-gradient-to-r from-sky-50 via-indigo-50 to-emerald-50 rounded-2xl border border-sky-100 p-5">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-[#0F172A] flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-sky-600" />
+                  Stock Accounting Agent Catalog
+                </h3>
+                <p className="text-xs text-[#64748B] mt-0.5">
+                  Standardized autonomous agents equipped with domain OCR tools, anti-fraud shields, and multi-channel routing. Deploy to any client organization with 1 click.
+                </p>
+              </div>
+              <div className="text-right">
+                <span className="text-[11px] font-mono text-slate-500">Inbound Mailjet Domain:</span>
+                <span className="block text-xs font-mono font-bold text-[#0284C7]">{virtualDomain}</span>
+              </div>
+            </div>
           </div>
 
-          <div className="overflow-x-auto">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {catalog.map((template) => {
+              const Icon = getTemplateIcon(template.icon);
+              return (
+                <div
+                  key={template.template_id}
+                  className="bg-white rounded-2xl border border-[#E2E8F0] p-5 shadow-xs flex flex-col justify-between hover:border-sky-300 hover:shadow-md transition"
+                >
+                  <div className="space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2.5">
+                        <div className="p-2.5 rounded-xl bg-sky-50 border border-sky-100 text-[#0284C7]">
+                          <Icon className="w-5 h-5" />
+                        </div>
+                        <div>
+                          <span className="text-[10px] font-mono uppercase tracking-wider font-bold text-[#0284C7] bg-sky-50 px-2 py-0.5 rounded border border-[#BAE6FD]">
+                            {template.badge}
+                          </span>
+                          <h4 className="text-sm font-bold text-[#0F172A] mt-1">{template.short_name}</h4>
+                        </div>
+                      </div>
+                      <span className="text-[11px] font-mono font-semibold text-slate-500 bg-slate-100 px-2 py-0.5 rounded">
+                        {template.live_deployments_count} deployed
+                      </span>
+                    </div>
+
+                    <p className="text-xs text-[#64748B] leading-relaxed">{template.description}</p>
+
+                    <div>
+                      <h5 className="text-[10px] font-bold uppercase tracking-wider text-slate-400 font-mono mb-1.5">
+                        Core Capabilities
+                      </h5>
+                      <ul className="space-y-1">
+                        {template.capabilities.map((cap, i) => (
+                          <li key={i} className="text-[11px] text-slate-700 flex items-start gap-1.5">
+                            <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                            <span>{cap}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+
+                    <div className="pt-2 border-t border-slate-100 flex flex-wrap gap-1.5">
+                      {template.requires_vendor_master && (
+                        <span className="text-[10px] font-mono bg-amber-50 text-amber-800 border border-amber-200 px-2 py-0.5 rounded flex items-center gap-1">
+                          <ShieldAlert className="w-3 h-3" /> Requires Vendor Master
+                        </span>
+                      )}
+                      <span className="text-[10px] font-mono bg-slate-100 text-slate-700 px-2 py-0.5 rounded">
+                        Channels: {template.suggested_channels.join(', ')}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="mt-5 pt-4 border-t border-slate-100">
+                    <button
+                      onClick={() => openDeployWizard(template)}
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold cursor-pointer shadow-xs transition"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      Deploy to Client
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* SUBVIEW 3: Execution Runs */}
+      {subView === 'runs' && (
+        <div className="space-y-4">
+          <div className="bg-white rounded-2xl border border-[#E2E8F0] p-4 flex flex-wrap items-center gap-3">
+            <span className="text-xs font-semibold text-[#0F172A]">Filter Runs:</span>
+            {['', 'COMPLETED', 'FAILED', 'RUNNING'].map((st) => (
+              <button
+                key={st}
+                onClick={() => setStatusFilter(st)}
+                className={`px-3 py-1 rounded-lg text-xs font-mono font-medium border cursor-pointer ${
+                  statusFilter === st
+                    ? 'bg-[#F0F9FF] text-[#0284C7] border-[#BAE6FD]'
+                    : 'bg-white text-slate-600 border-[#E2E8F0] hover:bg-slate-50'
+                }`}
+              >
+                {st || 'ALL'}
+              </button>
+            ))}
+          </div>
+
+          <div className="bg-white rounded-2xl border border-[#E2E8F0] p-5 shadow-xs overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-[#E2E8F0] text-[11px] font-bold uppercase tracking-wider text-[#64748B] font-mono">
-                  <th className="py-2 pr-4">Started</th>
-                  <th className="py-2 pr-4">Client</th>
-                  <th className="py-2 pr-4">Trigger</th>
-                  <th className="py-2 pr-4">Status</th>
-                  <th className="py-2 pr-4">Cost / Tokens</th>
-                  <th className="py-2 pr-4">Summary</th>
-                  <th className="py-2 text-right">Trace</th>
+                  <th className="py-2.5 pr-4">Client / Trigger</th>
+                  <th className="py-2.5 pr-4">Goal Summary</th>
+                  <th className="py-2.5 pr-4">Status</th>
+                  <th className="py-2.5 pr-4">Tools Executed</th>
+                  <th className="py-2.5 pr-4">Timestamp</th>
+                  <th className="py-2.5 text-right">Trace</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E2E8F0] text-xs">
-                {runs.map((run) => (
-                  <tr key={run.id} className="hover:bg-[#F8FAFC]">
-                    <td className="py-2.5 pr-4 font-mono text-[11px] text-[#64748B] whitespace-nowrap">
-                      {run.started_at ? new Date(run.started_at).toLocaleString() : 'N/A'}
+                {runs.map((r) => (
+                  <tr key={r.id} className="hover:bg-[#F8FAFC]">
+                    <td className="py-3 pr-4">
+                      <div className="font-semibold text-[#0F172A]">{r.client_name}</div>
+                      <div className="text-[11px] font-mono text-slate-500">{r.trigger_type}</div>
                     </td>
-                    <td className="py-2.5 pr-4 font-semibold text-[#0F172A]">{run.client_name}</td>
-                    <td className="py-2.5 pr-4 font-mono text-[11px] text-[#0F172A]">{run.trigger_type}</td>
-                    <td className="py-2.5 pr-4">
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${runBadge(run.status)}`}>
-                        {run.status}
+                    <td className="py-3 pr-4 max-w-xs truncate text-[#0F172A]">
+                      {r.summary || 'Autonomous workflow execution'}
+                    </td>
+                    <td className="py-3 pr-4">
+                      <span className={`px-2 py-0.5 rounded text-[10px] font-bold font-mono border ${runBadge(r.status)}`}>
+                        {r.status}
                       </span>
                     </td>
-                    <td className="py-2.5 pr-4 font-mono text-[11px] text-[#64748B] whitespace-nowrap">
-                      ${run.estimated_cost_usd.toFixed(4)} ({run.tokens_used.toLocaleString()} tok)
+                    <td className="py-3 pr-4 font-mono text-[11px] text-[#0F172A]">
+                      {(r.actions_taken || []).length} actions
                     </td>
-                    <td className="py-2.5 pr-4 text-[#64748B] max-w-xs truncate">
-                      {run.error_message || run.summary || 'No summary'}
+                    <td className="py-3 pr-4 text-[11px] text-slate-500 font-mono">
+                      {r.started_at ? new Date(r.started_at).toLocaleString() : 'N/A'}
                     </td>
-                    <td className="py-2.5 text-right whitespace-nowrap">
+                    <td className="py-3 text-right">
                       <button
-                        onClick={() => setSelectedRun(run)}
-                        className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-[#0F172A] text-[11px] font-semibold cursor-pointer"
+                        onClick={() => setSelectedRun(r)}
+                        className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-semibold cursor-pointer transition"
                       >
-                        Inspect ({run.reasoning_trace.length} steps)
+                        Inspect
                       </button>
                     </td>
                   </tr>
                 ))}
                 {runs.length === 0 && (
                   <tr>
-                    <td colSpan={7} className="py-8 text-center text-xs text-[#64748B]">
-                      No execution runs recorded for this filter.
+                    <td colSpan={6} className="py-8 text-center text-slate-400">
+                      No agent runs recorded matching filter.
                     </td>
                   </tr>
                 )}
@@ -335,67 +610,70 @@ export const AdminAgentFleetTab: React.FC = () => {
         </div>
       )}
 
-      {/* SUBVIEW 3: Cross-Tenant Communications Feed */}
+      {/* SUBVIEW 4: Comms Logs */}
       {subView === 'messages' && (
-        <div className="bg-white rounded-2xl border border-[#E2E8F0] p-5 shadow-xs space-y-4">
-          <div className="flex items-center justify-between gap-3">
-            <h3 className="text-sm font-bold text-[#0F172A]">Global Agent Communications Feed</h3>
-            <select
-              value={channelFilter}
-              onChange={(e) => setChannelFilter(e.target.value)}
-              className="px-3 py-1.5 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] text-xs font-semibold text-[#0F172A]"
-            >
-              <option value="">All Channels</option>
-              <option value="EMAIL">EMAIL</option>
-              <option value="WHATSAPP">WHATSAPP</option>
-            </select>
+        <div className="space-y-4">
+          <div className="bg-white rounded-2xl border border-[#E2E8F0] p-4 flex flex-wrap items-center gap-3">
+            <span className="text-xs font-semibold text-[#0F172A]">Channel Filter:</span>
+            {['', 'EMAIL', 'TELEGRAM', 'WHATSAPP'].map((ch) => (
+              <button
+                key={ch}
+                onClick={() => setChannelFilter(ch)}
+                className={`px-3 py-1 rounded-lg text-xs font-mono font-medium border cursor-pointer ${
+                  channelFilter === ch
+                    ? 'bg-[#F0F9FF] text-[#0284C7] border-[#BAE6FD]'
+                    : 'bg-white text-slate-600 border-[#E2E8F0] hover:bg-slate-50'
+                }`}
+              >
+                {ch || 'ALL'}
+              </button>
+            ))}
           </div>
 
-          <div className="overflow-x-auto">
+          <div className="bg-white rounded-2xl border border-[#E2E8F0] p-5 shadow-xs overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-[#E2E8F0] text-[11px] font-bold uppercase tracking-wider text-[#64748B] font-mono">
-                  <th className="py-2 pr-4">Timestamp</th>
-                  <th className="py-2 pr-4">Client</th>
-                  <th className="py-2 pr-4">Channel / Dir</th>
-                  <th className="py-2 pr-4">From &rarr; To</th>
-                  <th className="py-2 pr-4">Subject / Preview</th>
-                  <th className="py-2 pr-4">Status</th>
+                  <th className="py-2.5 pr-4">Channel &amp; Direction</th>
+                  <th className="py-2.5 pr-4">Client</th>
+                  <th className="py-2.5 pr-4">From / To</th>
+                  <th className="py-2.5 pr-4">Subject / Preview</th>
+                  <th className="py-2.5 text-right">Timestamp</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E2E8F0] text-xs">
                 {messages.map((m) => (
                   <tr key={m.id} className="hover:bg-[#F8FAFC]">
-                    <td className="py-2.5 pr-4 font-mono text-[11px] text-[#64748B] whitespace-nowrap">
-                      {m.created_at ? new Date(m.created_at).toLocaleString() : 'N/A'}
+                    <td className="py-3 pr-4">
+                      <div className="flex items-center gap-1.5">
+                        <span className="px-2 py-0.5 rounded font-mono text-[10px] font-bold bg-slate-100 text-slate-700">
+                          {m.channel}
+                        </span>
+                        <span className={`px-2 py-0.5 rounded font-mono text-[10px] font-bold ${
+                          m.direction === 'INBOUND' ? 'bg-sky-50 text-sky-700' : 'bg-emerald-50 text-emerald-700'
+                        }`}>
+                          {m.direction}
+                        </span>
+                      </div>
                     </td>
-                    <td className="py-2.5 pr-4 font-semibold text-[#0F172A]">{m.client_name}</td>
-                    <td className="py-2.5 pr-4 whitespace-nowrap font-mono text-[11px]">
-                      <span className="px-2 py-0.5 rounded bg-slate-100 border border-[#E2E8F0] text-[#0F172A] mr-1">
-                        {m.channel}
-                      </span>
-                      <span className={m.direction === 'INBOUND' ? 'text-[#0284C7] font-bold' : 'text-emerald-700 font-bold'}>
-                        {m.direction}
-                      </span>
+                    <td className="py-3 pr-4 font-semibold text-[#0F172A]">{m.client_name}</td>
+                    <td className="py-3 pr-4">
+                      <div className="text-[11px] font-mono text-[#0F172A]">{m.sender_address}</div>
+                      <div className="text-[10px] font-mono text-slate-400">to {m.recipient_address}</div>
                     </td>
-                    <td className="py-2.5 pr-4 font-mono text-[11px] text-[#64748B] max-w-[200px] truncate">
-                      {m.sender_address || '?'} &rarr; {m.recipient_address || '?'}
+                    <td className="py-3 pr-4 max-w-sm">
+                      {m.subject && <div className="font-medium text-[#0F172A] truncate">{m.subject}</div>}
+                      <div className="text-[11px] text-slate-500 truncate">{m.body_preview}</div>
                     </td>
-                    <td className="py-2.5 pr-4 max-w-xs truncate text-[#0F172A]">
-                      <span className="font-semibold">{m.subject ? `${m.subject}: ` : ''}</span>
-                      <span className="text-[#64748B]">{m.body_preview}</span>
-                    </td>
-                    <td className="py-2.5 pr-4">
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${runBadge(m.status)}`}>
-                        {m.status}
-                      </span>
+                    <td className="py-3 text-right text-[11px] text-slate-400 font-mono">
+                      {m.created_at ? new Date(m.created_at).toLocaleTimeString() : 'N/A'}
                     </td>
                   </tr>
                 ))}
                 {messages.length === 0 && (
                   <tr>
-                    <td colSpan={6} className="py-8 text-center text-xs text-[#64748B]">
-                      No agent messages captured yet.
+                    <td colSpan={5} className="py-8 text-center text-slate-400">
+                      No communications recorded.
                     </td>
                   </tr>
                 )}
@@ -405,84 +683,485 @@ export const AdminAgentFleetTab: React.FC = () => {
         </div>
       )}
 
-      {/* SUBVIEW 4: Gateway & Webhook Readiness */}
+      {/* SUBVIEW 5: Gateway Readiness */}
       {subView === 'gateways' && gatewayHealth && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           <div className="bg-white rounded-2xl border border-[#E2E8F0] p-5 shadow-xs space-y-4">
             <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
+              <h3 className="text-sm font-bold text-[#0F172A] flex items-center gap-2">
                 <Mail className="w-4 h-4 text-[#0284C7]" />
-                <h3 className="text-sm font-bold text-[#0F172A]">Email SMTP / IMAP Poller Gateway</h3>
-              </div>
-              <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${runBadge(gatewayHealth.email_gateway.status)}`}>
-                {gatewayHealth.email_gateway.status}
+                Inbound Email Gateway (Subdomain Parse)
+              </h3>
+              <span className="px-2 py-0.5 rounded text-[10px] font-bold font-mono bg-emerald-50 text-emerald-700 border border-emerald-200">
+                {gatewayHealth.email_gateway.status || 'READY'}
               </span>
             </div>
-
-            <div className="grid grid-cols-2 gap-3 text-xs">
-              <div className="p-3 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0]">
-                <span className="text-[10px] font-mono uppercase text-[#64748B]">Agent Domain</span>
-                <p className="font-mono font-semibold text-[#0F172A] mt-0.5">
-                  @{gatewayHealth.email_gateway.agent_email_domain}
-                </p>
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-1">
+              <div>
+                <span className="font-mono text-slate-500">Virtual Domain: </span>
+                <span className="font-mono font-bold text-[#0284C7]">{virtualDomain}</span>
               </div>
-              <div className="p-3 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0]">
-                <span className="text-[10px] font-mono uppercase text-[#64748B]">IMAP Poller Interval</span>
-                <p className="font-mono font-semibold text-[#0F172A] mt-0.5">
-                  {gatewayHealth.email_gateway.poll_interval_seconds}s
-                </p>
-              </div>
-              <div className="p-3 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0]">
-                <span className="text-[10px] font-mono uppercase text-[#64748B]">SMTP Host</span>
-                <p className="font-mono font-semibold text-[#0F172A] mt-0.5 truncate">
-                  {gatewayHealth.email_gateway.smtp_host || 'Unconfigured'}:{gatewayHealth.email_gateway.smtp_port || ''}
-                </p>
-              </div>
-              <div className="p-3 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0]">
-                <span className="text-[10px] font-mono uppercase text-[#64748B]">24h Volume</span>
-                <p className="font-mono font-semibold text-[#0F172A] mt-0.5">
-                  In {gatewayHealth.email_gateway.recent_inbound_24h} / Out {gatewayHealth.email_gateway.recent_outbound_24h} ({gatewayHealth.email_gateway.failed_24h} fail)
-                </p>
+              <div>
+                <span className="font-mono text-slate-500">Global Webhook URL: </span>
+                <span className="font-mono text-[11px] text-[#0F172A] break-all">
+                  https://aut.service4gh.com/api/v1/agents/webhooks/email
+                </span>
               </div>
             </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Mailjet MX records route all inbound messages sent to <code>@{virtualDomain}</code> to the webhooks above. The agent brain resolves tenant and agent identity automatically from virtual addresses.
+            </p>
           </div>
 
           <div className="bg-white rounded-2xl border border-[#E2E8F0] p-5 shadow-xs space-y-4">
             <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
+              <h3 className="text-sm font-bold text-[#0F172A] flex items-center gap-2">
                 <MessageSquare className="w-4 h-4 text-emerald-600" />
-                <h3 className="text-sm font-bold text-[#0F172A]">WhatsApp Business Cloud Webhook</h3>
-              </div>
-              <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${runBadge(gatewayHealth.whatsapp_gateway.status)}`}>
-                {gatewayHealth.whatsapp_gateway.status}
+                Telegram &amp; WhatsApp Gateways
+              </h3>
+              <span className="px-2 py-0.5 rounded text-[10px] font-bold font-mono bg-emerald-50 text-emerald-700 border border-emerald-200">
+                ACTIVE
               </span>
             </div>
-
-            <div className="grid grid-cols-2 gap-3 text-xs">
-              <div className="p-3 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0]">
-                <span className="text-[10px] font-mono uppercase text-[#64748B]">Platform Number</span>
-                <p className="font-mono font-semibold text-[#0F172A] mt-0.5">
-                  {gatewayHealth.whatsapp_gateway.platform_number || 'Unconfigured'}
-                </p>
-              </div>
-              <div className="p-3 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0]">
-                <span className="text-[10px] font-mono uppercase text-[#64748B]">24h Volume</span>
-                <p className="font-mono font-semibold text-[#0F172A] mt-0.5">
-                  In {gatewayHealth.whatsapp_gateway.recent_inbound_24h} / Out {gatewayHealth.whatsapp_gateway.recent_outbound_24h}
-                </p>
-              </div>
-              <div className="p-3 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] col-span-2 flex flex-wrap gap-3">
-                <span className="text-[11px] font-mono text-[#0F172A]">
-                  Phone ID: {gatewayHealth.whatsapp_gateway.phone_number_id_configured ? 'SET' : 'MISSING'}
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-1">
+              <div>
+                <span className="font-mono text-slate-500">Telegram Bot Webhook: </span>
+                <span className="font-mono text-[11px] text-[#0F172A] break-all">
+                  https://aut.service4gh.com/api/v1/agents/webhooks/telegram
                 </span>
-                <span className="text-[11px] font-mono text-[#0F172A]">
-                  Access Token: {gatewayHealth.whatsapp_gateway.access_token_configured ? 'SET' : 'MISSING'}
-                </span>
-                <span className="text-[11px] font-mono text-[#0F172A]">
-                  Verify Token: {gatewayHealth.whatsapp_gateway.verify_token_configured ? 'SET' : 'MISSING'}
+              </div>
+              <div>
+                <span className="font-mono text-slate-500">WhatsApp Webhook: </span>
+                <span className="font-mono text-[11px] text-[#0F172A] break-all">
+                  https://aut.service4gh.com/api/v1/agents/webhooks/whatsapp
                 </span>
               </div>
             </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Segregation of Duties is maintained via Telegram Space Bindings (<code>VENDOR_SPACE</code>, <code>CUSTOMER_SPACE</code>, <code>INTERNAL_CONTROLLER_SPACE</code>, <code>EXTERNAL_AUDITOR_SPACE</code>).
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* 5-STAGE DEPLOYMENT WIZARD MODAL */}
+      {isDeployModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-[#E2E8F0] shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+            {/* Modal Header */}
+            <div className="px-6 py-4 border-b border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-[#0F172A] flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-emerald-600" />
+                  Deploy Stock Agent to Client Organization
+                </h3>
+                <p className="text-xs text-[#64748B]">
+                  Stage {deployStep} of 5: {deployStep === 1 ? 'Target Client & Identity' : deployStep === 2 ? 'Approved Vendor Master' : deployStep === 3 ? 'Channel Routing' : deployStep === 4 ? 'Telegram Space Binding' : 'Review & Deploy'}
+                </p>
+              </div>
+              <button
+                onClick={() => setIsDeployModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Step Progress Tracker */}
+            <div className="px-6 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-[11px] font-mono">
+              {[
+                { s: 1, label: 'Identity' },
+                { s: 2, label: 'Vendor DB' },
+                { s: 3, label: 'Channels' },
+                { s: 4, label: 'Telegram' },
+                { s: 5, label: 'Review' },
+              ].map((stepItem) => (
+                <div
+                  key={stepItem.s}
+                  className={`flex items-center gap-1.5 ${
+                    deployStep === stepItem.s
+                      ? 'text-[#0284C7] font-bold'
+                      : deployStep > stepItem.s
+                      ? 'text-emerald-700 font-semibold'
+                      : 'text-slate-400'
+                  }`}
+                >
+                  <span className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] ${
+                    deployStep === stepItem.s
+                      ? 'bg-sky-100 text-[#0284C7] border border-sky-300'
+                      : deployStep > stepItem.s
+                      ? 'bg-emerald-100 text-emerald-700 border border-emerald-300'
+                      : 'bg-slate-200 text-slate-600'
+                  }`}>
+                    {deployStep > stepItem.s ? '✓' : stepItem.s}
+                  </span>
+                  <span>{stepItem.label}</span>
+                </div>
+              ))}
+            </div>
+
+            {/* Modal Body */}
+            <div className="p-6 overflow-y-auto space-y-4">
+              {deploySuccessReceipt ? (
+                /* Success Screen */
+                <div className="space-y-4 text-center py-4">
+                  <div className="w-12 h-12 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center mx-auto">
+                    <Check className="w-6 h-6" />
+                  </div>
+                  <h4 className="text-base font-bold text-[#0F172A]">Agent Successfully Deployed!</h4>
+                  <p className="text-xs text-slate-600 max-w-md mx-auto">
+                    {deploySuccessReceipt.message}
+                  </p>
+
+                  <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-left space-y-2 max-w-lg mx-auto">
+                    <div>
+                      <span className="text-[11px] font-mono text-slate-500">Dedicated Virtual Email:</span>
+                      <div className="flex items-center justify-between gap-2 bg-white px-3 py-1.5 rounded border border-slate-200 mt-1">
+                        <span className="font-mono text-xs font-bold text-[#0284C7]">
+                          {deploySuccessReceipt.virtual_email}
+                        </span>
+                        <button
+                          onClick={() => handleCopy(deploySuccessReceipt.virtual_email)}
+                          className="text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer flex items-center gap-1"
+                        >
+                          <Copy className="w-3 h-3" />
+                          {copiedText === deploySuccessReceipt.virtual_email ? 'Copied' : 'Copy'}
+                        </button>
+                      </div>
+                    </div>
+                    {deploySuccessReceipt.vendors_seeded > 0 && (
+                      <div className="text-xs text-slate-700">
+                        Seeded <strong>{deploySuccessReceipt.vendors_seeded}</strong> approved vendor records into client master.
+                      </div>
+                    )}
+                    {deploySuccessReceipt.telegram_spaces_bound > 0 && (
+                      <div className="text-xs text-slate-700">
+                        Configured <strong>{deploySuccessReceipt.telegram_spaces_bound}</strong> Telegram space bindings.
+                      </div>
+                    )}
+                  </div>
+
+                  <button
+                    onClick={() => setIsDeployModalOpen(false)}
+                    className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer shadow-xs transition"
+                  >
+                    Done
+                  </button>
+                </div>
+              ) : (
+                <>
+                  {/* STAGE 1: Target Client & Identity */}
+                  {deployStep === 1 && (
+                    <div className="space-y-4">
+                      <div>
+                        <label className="block text-xs font-semibold text-[#0F172A] mb-1">
+                          1. Target Client Organization
+                        </label>
+                        <select
+                          value={deployClientId}
+                          onChange={(e) => {
+                            setDeployClientId(e.target.value);
+                            const found = distinctClients.find((c) => c.id === e.target.value);
+                            if (found && selectedTemplate) {
+                              setDeployAgentName(`${found.name} ${selectedTemplate.short_name}`);
+                            }
+                          }}
+                          className="w-full px-3 py-2 rounded-xl border border-[#E2E8F0] text-xs font-medium text-[#0F172A] bg-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+                        >
+                          {distinctClients.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.name} ({c.id})
+                            </option>
+                          ))}
+                          {distinctClients.length === 0 && (
+                            <option value="anr_group">ANR Group (anr_group)</option>
+                          )}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-[#0F172A] mb-1">
+                          2. Select Stock Agent Template
+                        </label>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          {catalog.map((t) => (
+                            <div
+                              key={t.template_id}
+                              onClick={() => {
+                                setSelectedTemplate(t);
+                                const found = distinctClients.find((c) => c.id === deployClientId);
+                                const cName = found ? found.name : 'ANR Group';
+                                setDeployAgentName(`${cName} ${t.short_name}`);
+                                setDeployAutonomy(t.default_autonomy);
+                              }}
+                              className={`p-3 rounded-xl border text-left cursor-pointer transition ${
+                                selectedTemplate?.template_id === t.template_id
+                                  ? 'bg-sky-50 border-sky-300 ring-2 ring-sky-400'
+                                  : 'bg-white border-[#E2E8F0] hover:bg-slate-50'
+                              }`}
+                            >
+                              <div className="font-bold text-xs text-[#0F172A]">{t.short_name}</div>
+                              <div className="text-[11px] text-[#64748B] line-clamp-1">{t.category}</div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-[#0F172A] mb-1">
+                          3. Agent Display Persona Name
+                        </label>
+                        <input
+                          type="text"
+                          value={deployAgentName}
+                          onChange={(e) => setDeployAgentName(e.target.value)}
+                          placeholder="e.g. ANR Group F-AP Agent"
+                          className="w-full px-3 py-2 rounded-xl border border-[#E2E8F0] text-xs font-medium text-[#0F172A] bg-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-[#0F172A] mb-1">
+                          4. Autonomy Policy
+                        </label>
+                        <select
+                          value={deployAutonomy}
+                          onChange={(e) => setDeployAutonomy(e.target.value)}
+                          className="w-full px-3 py-2 rounded-xl border border-[#E2E8F0] text-xs font-medium text-[#0F172A] bg-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+                        >
+                          <option value="copilot">Copilot (Human review required before ledger changes)</option>
+                          <option value="semi_autonomous">Semi-Autonomous (Auto-approves above 92% confidence)</option>
+                          <option value="fully_autonomous">Full Autopilot (Continuous autonomous posting)</option>
+                        </select>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* STAGE 2: Approved Vendor Master */}
+                  {deployStep === 2 && (
+                    <div className="space-y-4">
+                      <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2.5">
+                        <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                        <div>
+                          <strong className="block mb-0.5 text-amber-950">Anti-Fraud Bank Account Shield</strong>
+                          Inbound invoices are validated against this approved database. If an invoice lists a bank account or MoMo number that does not match the approved vendor master, posting is immediately blocked and a security alert is dispatched.
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold text-[#0F172A]">
+                          Approved Vendor Records Database
+                        </span>
+                        <button
+                          onClick={handleDownloadTemplate}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          Download CSV Template
+                        </button>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-mono text-slate-500 mb-1">
+                          Paste CSV rows or import file (vendor_name,tin_number,bank_name,account_number,momo_number,wht_rate):
+                        </label>
+                        <textarea
+                          rows={6}
+                          value={vendorCsvText}
+                          onChange={(e) => setVendorCsvText(e.target.value)}
+                          placeholder={"vendor_name,tin_number,bank_name,bank_branch,account_number,account_name,momo_number,momo_network,default_wht_rate,payment_terms,contact_email,contact_phone,preferred_channel\nABC Logistics Ltd,C0012345678,Ecobank Ghana,Ridge,1441000123456,ABC Logistics Ltd,,,0.05,Net 14,billing@abclogistics.com,+233241112233,EMAIL"}
+                          className="w-full p-3 rounded-xl border border-[#E2E8F0] font-mono text-[11px] text-[#0F172A] bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+                        />
+                      </div>
+
+                      <div className="flex items-center justify-between">
+                        <button
+                          onClick={handleImportCsv}
+                          disabled={!vendorCsvText.trim() || isImportingVendors}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                        >
+                          <Upload className="w-3 h-3" />
+                          {isImportingVendors ? 'Importing...' : 'Validate & Import CSV to Master'}
+                        </button>
+                        {importedVendorCount > 0 && (
+                          <span className="text-xs font-bold text-emerald-700 flex items-center gap-1">
+                            <Check className="w-3.5 h-3.5" /> {importedVendorCount} vendors imported
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* STAGE 3: Channel Election */}
+                  {deployStep === 3 && (
+                    <div className="space-y-4">
+                      <div>
+                        <label className="block text-xs font-semibold text-[#0F172A] mb-1">
+                          Party-Elected Primary Channel
+                        </label>
+                        <select
+                          value={deployChannel}
+                          onChange={(e) => setDeployChannel(e.target.value)}
+                          className="w-full px-3 py-2 rounded-xl border border-[#E2E8F0] text-xs font-medium text-[#0F172A] bg-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+                        >
+                          <option value="EMAIL">Email (Subdomain Inbound Parse - $0.00)</option>
+                          <option value="TELEGRAM">Telegram Bot (Space-Aware Channels)</option>
+                          <option value="WHATSAPP">WhatsApp Cloud API (Multi-Tenant Shared/Dedicated)</option>
+                        </select>
+                      </div>
+
+                      <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                        <div>
+                          <span className="text-[11px] font-mono text-slate-500 block">
+                            Virtual Dedicated Email Address:
+                          </span>
+                          <span className="font-mono text-xs font-bold text-[#0284C7] bg-white px-2.5 py-1 rounded border border-slate-200 inline-block mt-1">
+                            {formatVirtualEmailPreview(deployClientId, selectedTemplate?.template_id || 'ap')}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[11px] font-mono text-slate-500 block">
+                            WhatsApp Routing Handle:
+                          </span>
+                          <span className="font-mono text-xs font-bold text-emerald-700 bg-white px-2.5 py-1 rounded border border-slate-200 inline-block mt-1">
+                            @{deployClientId.toLowerCase().replace(/_/g, '-')}.{selectedTemplate?.template_id}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-[#0F172A] mb-1">
+                          Custom Instructions or Prompt Overrides (Optional)
+                        </label>
+                        <textarea
+                          rows={3}
+                          value={deployCustomPrompt}
+                          onChange={(e) => setDeployCustomPrompt(e.target.value)}
+                          placeholder="Specific ledger accounting policies, expense thresholds, or vendor nuances for this client..."
+                          className="w-full p-2.5 rounded-xl border border-[#E2E8F0] text-xs text-[#0F172A] focus:outline-none focus:ring-2 focus:ring-sky-500"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {/* STAGE 4: Telegram Space Binding */}
+                  {deployStep === 4 && (
+                    <div className="space-y-4">
+                      <div>
+                        <label className="block text-xs font-semibold text-[#0F172A] mb-1">
+                          Telegram Space Type (Segregation of Duties)
+                        </label>
+                        <select
+                          value={telegramSpaceType}
+                          onChange={(e) => setTelegramSpaceType(e.target.value)}
+                          className="w-full px-3 py-2 rounded-xl border border-[#E2E8F0] text-xs font-medium text-[#0F172A] bg-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+                        >
+                          <option value="INTERNAL_CONTROLLER_SPACE">Internal Controller Space (Full Ledger / 1-Tap Approvals)</option>
+                          <option value="VENDOR_SPACE">Vendor Space (Invoices, Payment Inquiries Only)</option>
+                          <option value="CUSTOMER_SPACE">Customer Space (Sales Slips, Receipts Only)</option>
+                          <option value="EXTERNAL_AUDITOR_SPACE">External Auditor Space (Read-Only Statements & Working Papers)</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-[#0F172A] mb-1">
+                          Telegram Group or Channel Chat ID (Optional)
+                        </label>
+                        <input
+                          type="text"
+                          value={telegramChatId}
+                          onChange={(e) => setTelegramChatId(e.target.value)}
+                          placeholder="e.g. -100192837482"
+                          className="w-full px-3 py-2 rounded-xl border border-[#E2E8F0] text-xs font-medium text-[#0F172A] bg-white focus:outline-none focus:ring-2 focus:ring-sky-500 font-mono"
+                        />
+                        <p className="text-[11px] text-slate-500 mt-1">
+                          Leave blank if connecting later. You can also bind any group in real-time by adding the bot and typing:
+                          <code className="block bg-slate-100 p-1.5 rounded mt-1 font-mono text-[10px] text-slate-800">
+                            /bind {deployClientId || 'client_id'} {telegramSpaceType}
+                          </code>
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* STAGE 5: Review & Deploy */}
+                  {deployStep === 5 && (
+                    <div className="space-y-4">
+                      <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-2">
+                        <div className="flex justify-between border-b border-slate-200 pb-1.5">
+                          <span className="text-slate-500">Client:</span>
+                          <span className="font-semibold text-[#0F172A]">{deployClientId}</span>
+                        </div>
+                        <div className="flex justify-between border-b border-slate-200 pb-1.5">
+                          <span className="text-slate-500">Agent Persona:</span>
+                          <span className="font-semibold text-[#0F172A]">{deployAgentName}</span>
+                        </div>
+                        <div className="flex justify-between border-b border-slate-200 pb-1.5">
+                          <span className="text-slate-500">Template / Section:</span>
+                          <span className="font-semibold text-[#0F172A]">{selectedTemplate?.name} ({selectedTemplate?.section})</span>
+                        </div>
+                        <div className="flex justify-between border-b border-slate-200 pb-1.5">
+                          <span className="text-slate-500">Virtual Inbound Email:</span>
+                          <span className="font-mono text-[#0284C7] font-bold">
+                            {formatVirtualEmailPreview(deployClientId, selectedTemplate?.template_id || 'agent')}
+                          </span>
+                        </div>
+                        <div className="flex justify-between border-b border-slate-200 pb-1.5">
+                          <span className="text-slate-500">Autonomy Policy:</span>
+                          <span className="capitalize text-[#0F172A]">{deployAutonomy.replace('_', ' ')}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-slate-500">Primary Channel:</span>
+                          <span className="font-semibold text-[#0F172A]">{deployChannel}</span>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+
+            {/* Modal Footer */}
+            {!deploySuccessReceipt && (
+              <div className="px-6 py-4 border-t border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between">
+                <div>
+                  {deployStep > 1 && (
+                    <button
+                      onClick={() => setDeployStep((s) => (s - 1) as any)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                      Back
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => setIsDeployModalOpen(false)}
+                    className="px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:text-slate-800 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  {deployStep < 5 ? (
+                    <button
+                      onClick={() => setDeployStep((s) => (s + 1) as any)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold cursor-pointer shadow-xs transition"
+                    >
+                      Next Step
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  ) : (
+                    <button
+                      onClick={handleExecuteDeploy}
+                      disabled={isDeploying}
+                      className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer shadow-xs transition disabled:opacity-50"
+                    >
+                      {isDeploying ? 'Deploying Agent...' : 'Confirm & Deploy Agent'}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -522,7 +1201,7 @@ export const AdminAgentFleetTab: React.FC = () => {
               )}
               <div>
                 <h4 className="text-xs font-bold uppercase tracking-wider text-[#64748B] font-mono mb-2">
-                  Reasoning &amp; Tool Trace ({selectedRun.reasoning_trace.length})
+                  Reasoning &amp; Tool Trace ({selectedRun.reasoning_trace?.length || 0})
                 </h4>
                 <pre className="p-4 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] text-[11px] font-mono text-[#0F172A] overflow-x-auto max-h-96">
                   {JSON.stringify(selectedRun.reasoning_trace, null, 2)}

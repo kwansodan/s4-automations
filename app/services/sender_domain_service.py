@@ -13,9 +13,9 @@ unauthorized auto-posting from unknown senders.
 import logging
 import re
 from typing import Any, Dict, List, Optional, Tuple
-from sqlmodel import Session, select
+from sqlmodel import Session, select, or_
 
-from app.models.db_models import ClientOrganization, ClientContact, FirmTeamMember
+from app.models.db_models import ClientOrganization, ClientContact, FirmTeamMember, ClientVendor
 
 logger = logging.getLogger("s4.sender_domain_service")
 
@@ -187,7 +187,7 @@ class SenderDomainService:
         # ---------------------------------------------------------------------
         # 3. Tier 3: Approved Vendor Master in ERP or Local Knowledge
         # ---------------------------------------------------------------------
-        vendor_match = cls._match_erp_vendor(client, clean_addr, domain)
+        vendor_match = cls._match_erp_vendor(session, client, clean_addr, domain)
         if vendor_match:
             return cls.TIER_3_VENDOR, vendor_match
 
@@ -203,11 +203,37 @@ class SenderDomainService:
     @classmethod
     def _match_erp_vendor(
         cls,
+        session: Optional[Session],
         client: ClientOrganization,
         clean_addr: str,
         domain: str,
     ) -> Optional[Dict[str, Any]]:
         """Checks if the sender email or domain matches a known approved vendor."""
+        # 1. Check persistent ClientVendor master table
+        if session:
+            try:
+                v_rec = session.exec(
+                    select(ClientVendor).where(
+                        ClientVendor.client_id == client.id,
+                        or_(
+                            ClientVendor.contact_email == clean_addr,
+                            ClientVendor.contact_phone == clean_addr,
+                            ClientVendor.telegram_chat_id == clean_addr,
+                        ),
+                        ClientVendor.status == "APPROVED",
+                    )
+                ).first()
+                if v_rec:
+                    return {
+                        "vendor_name": v_rec.vendor_name,
+                        "vendor_id": v_rec.id,
+                        "source": "client_vendors_table",
+                        "preferred_channel": v_rec.preferred_channel,
+                        "tin": v_rec.tin_number,
+                    }
+            except Exception as cv_err:
+                logger.debug(f"ClientVendor check notice: {cv_err}")
+
         custom_cfg = client.custom_config or {}
         vendor_whitelist = custom_cfg.get("approved_vendor_whitelist", [])
         if isinstance(vendor_whitelist, list):
