@@ -16,6 +16,7 @@ from app.api.deps import require_platform_admin
 from app.config import settings
 from app.db.session import get_db_session
 from app.models.db_models import (
+    AccountingAgent,
     AgentExecutionRun,
     AgentMessage,
     ApiKeyUsageLog,
@@ -29,6 +30,7 @@ from app.models.db_models import (
     PlatformAdminUser,
     PlatformPricingConfig,
     StagedTransaction,
+    STOCK_AGENT_TEMPLATES,
     TelegramSpaceBinding,
     UserOrganizationMembership,
     get_utc_now,
@@ -883,176 +885,148 @@ async def update_user_membership_role(
 # 5. Global AI Agent Fleet, Stock Catalog & Gateway Diagnostics
 # -------------------------------------------------------------------------
 
-STOCK_AGENT_CATALOG: List[Dict[str, Any]] = [
-    {
-        "template_id": "f-ap",
-        "name": "Forwarding Accounts Payable Agent (F-AP)",
-        "short_name": "F-AP Agent",
-        "section": "AP",
-        "category": "Accounts Payable",
-        "description": "Autonomous vendor bill OCR parsing, 3-way PO matching, bank fraud detection, Ghana WHT deduction, and 1-tap mobile controller approvals.",
-        "icon": "Receipt",
-        "badge": "Anti-Fraud AP",
-        "capabilities": [
-            "Inbound Bill OCR Extraction (PDF and Image)",
-            "Approved Vendor Master Anti-Fraud Bank Check",
-            "Business Email Compromise (BEC) Interception",
-            "Multi-Vector Duplicate Bill Prevention",
-            "Ghana GRA WHT (3%, 5%, 7.5%) Calculation",
-            "Direct Zoho / QuickBooks / Odoo Bill Posting",
-        ],
-        "default_tools": [
-            "process_and_post_vendor_invoice",
-            "auto_approve_verified_transactions",
-            "raise_anomaly_clarification_requests",
-            "followup_overdue_information_requests",
-        ],
-        "requires_vendor_master": True,
-        "default_autonomy": "semi_autonomous",
-        "suggested_channels": ["EMAIL", "TELEGRAM", "WHATSAPP"],
-    },
-    {
-        "template_id": "ar",
-        "name": "Daily Accounts Receivable Agent (AR)",
-        "short_name": "Daily AR Agent",
-        "section": "AR",
-        "category": "Accounts Receivable",
-        "description": "Daily customer sales slips, delivery notes, and waybills ingestion with customer rate-card reconciliation and automated batch customer invoicing.",
-        "icon": "FileSpreadsheet",
-        "badge": "Revenue Billing",
-        "capabilities": [
-            "Customer Delivery Notes and Slips OCR Extraction",
-            "Customer Rate Card and SKU Price Reconciliation",
-            "Automated Batch Customer Invoicing in Zoho Books",
-            "Cross-Agent Handover Ingestion from F-AP",
-            "Discrepancy Exception Management",
-        ],
-        "default_tools": [
-            "generate_draft_invoices_or_bills",
-            "reconcile_storage_vs_ledger",
-            "auto_approve_verified_transactions",
-            "raise_anomaly_clarification_requests",
-        ],
-        "requires_vendor_master": False,
-        "default_autonomy": "semi_autonomous",
-        "suggested_channels": ["EMAIL", "WHATSAPP"],
-    },
-    {
-        "template_id": "bank-recon",
-        "name": "Bank & Treasury Reconciliation Agent",
-        "short_name": "Bank Recon Agent",
-        "section": "BANK",
-        "category": "Cash & Treasury",
-        "description": "24/7 bank statement and Mobile Money feed parser with automated Chart of Accounts classification and proactive 72h SLA exception querying.",
-        "icon": "Landmark",
-        "badge": "Treasury Recon",
-        "capabilities": [
-            "Automated Bank and MoMo Statement Parsing",
-            "AI-Assisted Chart of Accounts Classification",
-            "MoMo Electronic Transfer Levy and Fee Posting",
-            "Automated 72h SLA Proactive Clarification Inquiries",
-            "Bank Ledger to Subledger Matching",
-        ],
-        "default_tools": [
-            "categorize_bank_transactions",
-            "raise_anomaly_clarification_requests",
-            "followup_overdue_information_requests",
-            "auto_approve_verified_transactions",
-        ],
-        "requires_vendor_master": False,
-        "default_autonomy": "semi_autonomous",
-        "suggested_channels": ["EMAIL", "WHATSAPP", "TELEGRAM"],
-    },
-    {
-        "template_id": "gl-accountant",
-        "name": "General Ledger Closing & Adjustments Agent",
-        "short_name": "GL Closing Agent",
-        "section": "GL",
-        "category": "General Ledger",
-        "description": "Autonomous month-end close orchestrator, accruals and depreciation schedule calculator, subledger-to-GL tie-out, and journal vouchers.",
-        "icon": "Scale",
-        "badge": "Period Close",
-        "capabilities": [
-            "Month-End Close Checklist and Runbook Automation",
-            "Prepayments Amortization and Fixed Asset Depreciation",
-            "Inter-Agent Subledger Tie-Out (AR, AP, Bank to GL)",
-            "Pre-Flight Anomaly and Unposted Transactions Audit",
-            "Draft Manual Adjusting Journal Preparation",
-        ],
-        "default_tools": [
-            "suggest_closing_accrual_journals",
-            "post_approved_journal_to_erp",
-            "reconcile_storage_vs_ledger",
-        ],
-        "requires_vendor_master": False,
-        "default_autonomy": "copilot",
-        "suggested_channels": ["EMAIL", "TELEGRAM"],
-    },
-    {
-        "template_id": "financial-reporting",
-        "name": "Financial Statement & Board Pack Agent",
-        "short_name": "Financial Reporting Agent",
-        "section": "FR",
-        "category": "Financial Reporting",
-        "description": "Synthesizes IFRS and Ghana GAAP presentation-grade Balance Sheets, P&L, Cash Flow statements, financial ratios, and executive commentary.",
-        "icon": "BarChart3",
-        "badge": "Board Packs",
-        "capabilities": [
-            "IFRS and Ghana GAAP Compliant Balance Sheet and P&L",
-            "Direct and Indirect Method Cash Flow Statements",
-            "Liquidity, Solvency and Profitability Ratio Synthesis",
-            "Executive Narrative and Variance Commentary",
-            "Exportable Board Presentation Reporting Packs",
-        ],
-        "default_tools": [
-            "synthesize_financial_statement_pack",
-        ],
-        "requires_vendor_master": False,
-        "default_autonomy": "semi_autonomous",
-        "suggested_channels": ["EMAIL"],
-    },
-]
+STOCK_AGENT_CATALOG: List[Dict[str, Any]] = STOCK_AGENT_TEMPLATES
 
 
-@router.get("/agent-catalog", summary="Stock Agent Catalog & Available Templates")
+@router.get("/agent-catalog", summary="Stock & Custom Agents Catalog Registry")
 async def get_stock_agent_catalog(
+    scope: str = Query(default="all", description="all, stock, deployed, pipelines"),
+    section: Optional[str] = Query(default=None, description="ALL, AP, AR, BANK, GL, FR"),
+    client_id: Optional[str] = Query(default=None),
     db: Session = Depends(get_db_session),
     _admin_user: Dict[str, Any] = Depends(require_platform_admin),
 ) -> Dict[str, Any]:
-    """Returns the stock catalog of pre-configured accounting agents with live deployment statistics."""
+    """Returns the unified database of stock agent templates and client-deployed agents/pipelines with live deployment statistics."""
+    from app.db.session import seed_and_sync_accounting_agents
+    try:
+        seed_and_sync_accounting_agents(db)
+    except Exception as sync_err:
+        logger.debug(f"Notice syncing agents on catalog fetch: {sync_err}")
+
     clients = db.exec(select(ClientOrganization)).all()
+    clients_map = {c.id: c.name for c in clients}
+
+    # Query all agents from the single accounting_agents table
+    all_db_agents = db.exec(select(AccountingAgent).order_by(AccountingAgent.created_at)).all()
+
+    # Calculate deployment counts for stock templates
     deployment_counts: Dict[str, int] = {}
+    for ag in all_db_agents:
+        if not ag.is_stock_template:
+            sec = (ag.section or "").upper()
+            tmpl_id = ag.template_id or ("f-ap" if sec in ("F_AP", "AP") else "ar" if sec in ("AR", "DAILY_SLIPS") else "bank-recon" if sec == "BANK" else "gl-accountant" if sec == "GL" else "financial-reporting" if sec == "FR" else None)
+            if tmpl_id:
+                deployment_counts[tmpl_id] = deployment_counts.get(tmpl_id, 0) + 1
 
-    for c in clients:
-        raw_agents = list(c.agents or c.pipelines or [])
-        for ag in raw_agents:
-            if not isinstance(ag, dict):
+    stock_items: List[Dict[str, Any]] = []
+    deployed_items: List[Dict[str, Any]] = []
+
+    for ag in all_db_agents:
+        ag_dict = ag.model_dump(mode="json")
+        if ag.config_metadata:
+            for k, v in ag.config_metadata.items():
+                if k not in ag_dict or not ag_dict[k]:
+                    ag_dict[k] = v
+
+        if ag.is_stock_template:
+            t_id = ag.template_id or ag.id.replace("stock_", "").replace("_", "-")
+            ag_dict["template_id"] = t_id
+            ag_dict["live_deployments_count"] = deployment_counts.get(t_id, 0)
+            stock_items.append(ag_dict)
+        else:
+            c_name = clients_map.get(ag.client_id or "", ag.client_id or "Unknown Client")
+            ag_dict["client_name"] = c_name
+            deployed_items.append(ag_dict)
+
+    # Filter according to scope, section, and client_id
+    filtered_agents: List[Dict[str, Any]] = []
+    target_scope = (scope or "all").lower().strip()
+    target_sec = (section or "ALL").upper().strip()
+
+    for item in (stock_items + deployed_items):
+        # Scope filter
+        if target_scope == "stock" and not item.get("is_stock_template"):
+            continue
+        if target_scope in ("deployed", "pipelines") and item.get("is_stock_template"):
+            continue
+        # Section filter
+        if target_sec != "ALL":
+            item_sec = str(item.get("section") or "").upper()
+            if target_sec in ("AP", "F_AP") and item_sec not in ("AP", "F_AP"):
                 continue
-            sec = str(ag.get("section") or ag.get("pipeline_type") or "").upper()
-            if sec in ("F_AP", "AP"):
-                deployment_counts["f-ap"] = deployment_counts.get("f-ap", 0) + 1
-            elif sec in ("AR", "DAILY_SLIPS"):
-                deployment_counts["ar"] = deployment_counts.get("ar", 0) + 1
-            elif sec == "BANK":
-                deployment_counts["bank-recon"] = deployment_counts.get("bank-recon", 0) + 1
-            elif sec == "GL":
-                deployment_counts["gl-accountant"] = deployment_counts.get("gl-accountant", 0) + 1
-            elif sec == "FR":
-                deployment_counts["financial-reporting"] = deployment_counts.get("financial-reporting", 0) + 1
+            elif target_sec != "AP" and target_sec != "F_AP" and item_sec != target_sec:
+                continue
+        # Client filter
+        if client_id and client_id != "ALL":
+            if not item.get("is_stock_template") and item.get("client_id") != client_id:
+                continue
 
-    catalog = []
-    for item in STOCK_AGENT_CATALOG:
-        t_id = item["template_id"]
-        catalog.append({
-            **item,
-            "live_deployments_count": deployment_counts.get(t_id, 0),
-        })
+        filtered_agents.append(item)
 
     return {
-        "total_templates": len(catalog),
-        "templates": catalog,
+        "total_count": len(filtered_agents),
+        "total_templates": len(stock_items),
+        "stock_count": len(stock_items),
+        "deployed_count": len(deployed_items),
+        "templates": stock_items,
+        "agents": filtered_agents,
         "virtual_email_domain": settings.AGENT_EMAIL_DOMAIN or "agents.service4gh.com",
     }
+
+
+@router.post("/agent-catalog/promote-to-stock/{agent_id}", summary="Promote Client Pipeline to Global Stock Template")
+async def promote_pipeline_to_stock_template(
+    agent_id: str,
+    db: Session = Depends(get_db_session),
+    _admin_user: Dict[str, Any] = Depends(require_platform_admin),
+) -> Dict[str, Any]:
+    """Promotes a successful client pipeline or agent into a platform stock template in the single database."""
+    agent = db.get(AccountingAgent, agent_id)
+    if not agent:
+        raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' not found in registry.")
+
+    tmpl_slug = slugify_token(agent.name).replace("_", "-")
+    new_stock_id = f"stock_{tmpl_slug}"
+
+    # Check if template already exists
+    existing_stock = db.get(AccountingAgent, new_stock_id)
+    if existing_stock:
+        return {"success": True, "message": "Stock template already exists", "stock_template": jsonable_encoder(existing_stock)}
+
+    stock_template = AccountingAgent(
+        id=new_stock_id,
+        client_id="GLOBAL_STOCK",
+        is_stock_template=True,
+        template_id=tmpl_slug,
+        name=agent.name,
+        short_name=agent.short_name or agent.name,
+        section=agent.section,
+        category=agent.category or "Custom Stock Pipeline",
+        description=agent.description or f"Standardized stock template created from {agent.name}.",
+        badge="Stock Pipeline",
+        icon=agent.icon or "Layers",
+        source_type=agent.source_type,
+        schedule=agent.schedule,
+        human_instructions=agent.human_instructions,
+        autonomy_level=agent.autonomy_level,
+        capabilities=agent.capabilities or ["Autonomous Ingestion and Extraction", "Ledger Reconciliations"],
+        default_tools=agent.default_tools or [],
+        suggested_channels=["EMAIL", "WHATSAPP"],
+        is_active=True,
+    )
+    db.add(stock_template)
+    db.commit()
+    db.refresh(stock_template)
+
+    AuditService.log(
+        client_id="GLOBAL_STOCK",
+        action="AGENT_PROMOTED_TO_STOCK",
+        actor_email=_admin_user["email"],
+        details={"original_agent_id": agent.id, "stock_id": stock_template.id, "name": stock_template.name},
+        source_type="admin_console",
+    )
+
+    return {"success": True, "stock_template": jsonable_encoder(stock_template)}
 
 
 @router.get("/clients/{client_id}/vendors/template", summary="Download Approved Vendor Master CSV Template")
@@ -1249,6 +1223,40 @@ async def deploy_stock_agent_to_client(
     flag_modified(client, "agents")
     flag_modified(client, "pipelines")
     db.add(client)
+
+    # Upsert into AccountingAgent unified database table
+    db_agent = db.get(AccountingAgent, agent_id)
+    if not db_agent:
+        db_agent = AccountingAgent(
+            id=agent_id,
+            client_id=client.id,
+            organization_id=client.organization_id,
+            name=agent_name,
+            short_name=template.get("short_name") or agent_name,
+            section=section,
+            category=template.get("category") or "Accounts Payable",
+            is_stock_template=False,
+            template_id=payload.agent_template_id,
+            description=template.get("description"),
+            badge=template.get("badge"),
+            icon=template.get("icon", "Bot"),
+            agent_email=virtual_email,
+            autonomy_level=payload.autonomy_level,
+            preferred_channel=payload.preferred_channel.upper(),
+            capabilities=template.get("capabilities", []),
+            default_tools=template.get("default_tools", []),
+            human_instructions=payload.custom_prompt,
+            is_active=True,
+            config_metadata=enriched_agent,
+        )
+    else:
+        db_agent.name = agent_name
+        db_agent.autonomy_level = payload.autonomy_level
+        db_agent.preferred_channel = payload.preferred_channel.upper()
+        db_agent.human_instructions = payload.custom_prompt
+        db_agent.config_metadata = enriched_agent
+        db_agent.is_active = True
+    db.add(db_agent)
 
     # Process initial vendors if provided
     vendors_created = 0

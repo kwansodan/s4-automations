@@ -11,7 +11,7 @@ from sqlalchemy.orm.attributes import flag_modified
 from pydantic import BaseModel, Field
 
 from app.db.session import get_db_session
-from app.models.db_models import ClientOrganization, StagedTransaction
+from app.models.db_models import ClientOrganization, StagedTransaction, AccountingAgent
 from app.strategies.factory import StrategyFactory
 from app.strategies.base import SourceDocument, SourceType
 from app.services.onedrive_service import OneDriveService
@@ -778,6 +778,62 @@ async def add_or_update_pipeline(
     flag_modified(client, "pipelines")
     flag_modified(client, "agents")
     db.add(client)
+
+    # Synchronize to canonical AccountingAgent table
+    for pipe in current_pipes:
+        p_id = str(pipe.get("id"))
+        if not p_id or p_id == "batch":
+            continue
+        try:
+            ag_row = db.exec(
+                select(AccountingAgent).where(AccountingAgent.id == p_id, AccountingAgent.client_id == client.id)
+            ).first()
+            sec = str(pipe.get("section") or pipe.get("pipeline_type") or "AR").upper()
+            ag_name = str(pipe.get("name") or f"{client.name} {sec} Agent")
+            is_pipe = p_id.startswith("pipe_")
+            if not ag_row:
+                ag_row = AccountingAgent(
+                    id=p_id,
+                    client_id=client.id,
+                    organization_id=client.organization_id,
+                    name=ag_name,
+                    short_name=pipe.get("short_name") or ag_name,
+                    section=sec,
+                    is_stock_template=False,
+                    template_id=pipe.get("template_id"),
+                    description=pipe.get("description") or pipe.get("human_instructions"),
+                    badge=pipe.get("badge") or ("Client Pipeline" if is_pipe else "Custom Agent"),
+                    source_type=pipe.get("source_type") or "email",
+                    source_identifier=pipe.get("source_identifier") or pipe.get("folder_id"),
+                    schedule=pipe.get("schedule") or "Daily @ 08:00 UTC",
+                    human_instructions=pipe.get("human_instructions"),
+                    agent_email=pipe.get("agent_email"),
+                    is_active=bool(pipe.get("is_active", pipe.get("active", True))),
+                    config_metadata=pipe,
+                )
+                db.add(ag_row)
+            else:
+                ag_row.name = ag_name
+                ag_row.section = sec
+                if pipe.get("description"):
+                    ag_row.description = pipe.get("description")
+                if pipe.get("source_type"):
+                    ag_row.source_type = pipe.get("source_type")
+                if pipe.get("source_identifier") or pipe.get("folder_id"):
+                    ag_row.source_identifier = pipe.get("source_identifier") or pipe.get("folder_id")
+                if pipe.get("schedule"):
+                    ag_row.schedule = pipe.get("schedule")
+                if pipe.get("human_instructions"):
+                    ag_row.human_instructions = pipe.get("human_instructions")
+                if pipe.get("agent_email"):
+                    ag_row.agent_email = pipe.get("agent_email")
+                if "is_active" in pipe or "active" in pipe:
+                    ag_row.is_active = bool(pipe.get("is_active", pipe.get("active", True)))
+                ag_row.config_metadata = pipe
+                db.add(ag_row)
+        except Exception:
+            pass
+
     db.commit()
     db.refresh(client)
 
@@ -809,6 +865,17 @@ async def delete_pipeline(
     flag_modified(client, "pipelines")
     flag_modified(client, "agents")
     db.add(client)
+
+    # Also remove from canonical AccountingAgent table if exists
+    try:
+        agent_row = db.exec(
+            select(AccountingAgent).where(AccountingAgent.id == pipeline_id, AccountingAgent.client_id == client.id)
+        ).first()
+        if agent_row:
+            db.delete(agent_row)
+    except Exception:
+        pass
+
     db.commit()
     db.refresh(client)
 
@@ -850,6 +917,20 @@ def _persist_agent_pipeline_run_stats(
     flag_modified(client, "pipelines")
     flag_modified(client, "agents")
     db.add(client)
+
+    # Also update stats in canonical AccountingAgent table
+    try:
+        agent_row = db.exec(
+            select(AccountingAgent).where(AccountingAgent.id == pipeline_id, AccountingAgent.client_id == client.id)
+        ).first()
+        if agent_row:
+            agent_row.total_runs_count = int(agent_row.total_runs_count or 0) + 1
+            agent_row.last_run_at = now_iso
+            agent_row.last_run_status = summary_payload.get("status") or "completed"
+            db.add(agent_row)
+    except Exception:
+        pass
+
     db.commit()
 
 

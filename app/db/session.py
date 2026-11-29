@@ -837,8 +837,129 @@ def init_db():
                     logger.info(f"Auto-healed {healed_count} staged transactions with resolved dates and drive file URLs.")
             except Exception as heal_err:
                 logger.warning(f"Notice during staged transaction auto-healing: {heal_err}")
+
+            # Step 7: Unified AccountingAgent Database Seeding and Parity Ingestion
+            try:
+                seed_and_sync_accounting_agents(session)
+            except Exception as agent_sync_err:
+                logger.warning(f"Notice during unified agent registry sync: {agent_sync_err}")
     except Exception as e:
         logger.warning(f"Database seed notice: {e}")
+
+
+def seed_and_sync_accounting_agents(session: Session):
+    """
+    Seeds standard platform stock agent templates into accounting_agents table,
+    and ingests all client pipelines and agents across all ClientOrganizations
+    into the unified accounting_agents registry.
+    """
+    from app.models.db_models import AccountingAgent, ClientOrganization, STOCK_AGENT_TEMPLATES
+
+    try:
+        # 1. Seed / Update Platform Stock Agent Templates (is_stock_template = True)
+        for tmpl in STOCK_AGENT_TEMPLATES:
+            tmpl_id = tmpl.get("id") or f"stock_{tmpl['template_id'].replace('-', '_')}"
+            existing_stock = session.get(AccountingAgent, tmpl_id)
+            if not existing_stock:
+                stock_agent = AccountingAgent(
+                    id=tmpl_id,
+                    client_id="GLOBAL_STOCK",
+                    is_stock_template=True,
+                    template_id=tmpl["template_id"],
+                    name=tmpl["name"],
+                    short_name=tmpl["short_name"],
+                    section=tmpl["section"],
+                    category=tmpl["category"],
+                    description=tmpl["description"],
+                    badge=tmpl["badge"],
+                    icon=tmpl.get("icon", "Bot"),
+                    capabilities=tmpl.get("capabilities", []),
+                    default_tools=tmpl.get("default_tools", []),
+                    requires_vendor_master=tmpl.get("requires_vendor_master", False),
+                    autonomy_level=tmpl.get("default_autonomy", "semi_autonomous"),
+                    suggested_channels=tmpl.get("suggested_channels", ["EMAIL"]),
+                    is_active=True,
+                )
+                session.add(stock_agent)
+            else:
+                existing_stock.is_stock_template = True
+                existing_stock.client_id = "GLOBAL_STOCK"
+                existing_stock.template_id = tmpl["template_id"]
+                existing_stock.capabilities = tmpl.get("capabilities", [])
+                existing_stock.default_tools = tmpl.get("default_tools", [])
+                session.add(existing_stock)
+
+        session.commit()
+
+        # 2. Ingest all Client Pipelines and Agents into the single database
+        all_clients = session.exec(select(ClientOrganization)).all()
+        for client in all_clients:
+            raw_items = list(client.agents or []) + list(client.pipelines or [])
+            seen_ids = set()
+            for item in raw_items:
+                if not isinstance(item, dict):
+                    continue
+                ag_id = str(item.get("id") or item.get("pipeline_id") or "").strip()
+                if not ag_id or ag_id in seen_ids:
+                    continue
+                seen_ids.add(ag_id)
+
+                existing_ag = session.get(AccountingAgent, ag_id)
+                sec = str(item.get("section") or item.get("pipeline_type") or "AR").upper()
+                ag_name = str(item.get("name") or f"{client.name} {sec} Agent")
+                is_pipe = ag_id.startswith("pipe_")
+
+                if not existing_ag:
+                    new_ag = AccountingAgent(
+                        id=ag_id,
+                        client_id=client.id,
+                        organization_id=client.organization_id,
+                        name=ag_name,
+                        short_name=item.get("short_name") or ag_name,
+                        section=sec,
+                        category=item.get("category") or ("Accounts Payable" if sec in ("AP", "F_AP") else "Accounts Receivable" if sec == "AR" else "Treasury" if sec == "BANK" else "General Ledger"),
+                        is_stock_template=False,
+                        template_id=item.get("template_id"),
+                        description=item.get("description") or item.get("human_instructions"),
+                        badge=item.get("badge") or ("Client Pipeline" if is_pipe else "Custom Agent"),
+                        icon=item.get("icon", "Bot"),
+                        source_type=item.get("source_type") or ("google_drive" if sec == "AR" else "email"),
+                        source_identifier=item.get("source_identifier") or item.get("folder_id"),
+                        schedule=item.get("schedule") or ("Daily @ 18:00 UTC" if sec == "AR" else "Weekly on Friday"),
+                        human_instructions=item.get("human_instructions"),
+                        agent_email=item.get("agent_email"),
+                        whatsapp_enabled=bool(item.get("whatsapp_enabled", True)),
+                        whatsapp_mode=item.get("whatsapp_mode", "platform_shared"),
+                        whatsapp_phone_number=item.get("whatsapp_phone_number"),
+                        whatsapp_phone_number_id=item.get("whatsapp_phone_number_id"),
+                        whatsapp_routing_tag=item.get("whatsapp_routing_tag"),
+                        telegram_enabled=bool(item.get("telegram_enabled", True)),
+                        telegram_chat_id=item.get("telegram_chat_id"),
+                        autonomy_level=item.get("autonomy_level", "semi_autonomous"),
+                        is_active=bool(item.get("is_active", item.get("active", True))),
+                        total_runs_count=int(item.get("total_runs_count") or 0),
+                        last_run_status=item.get("last_run_status") or ((item.get("last_run_summary") or {}).get("status")),
+                        last_run_summary=item.get("last_run_summary") or {},
+                        config_metadata=item,
+                    )
+                    session.add(new_ag)
+                else:
+                    existing_ag.client_id = client.id
+                    existing_ag.organization_id = client.organization_id
+                    existing_ag.is_stock_template = False
+                    if not existing_ag.agent_email and item.get("agent_email"):
+                        existing_ag.agent_email = item.get("agent_email")
+                    if not existing_ag.human_instructions and item.get("human_instructions"):
+                        existing_ag.human_instructions = item.get("human_instructions")
+                    if item.get("total_runs_count") and item.get("total_runs_count") > existing_ag.total_runs_count:
+                        existing_ag.total_runs_count = int(item.get("total_runs_count"))
+                    session.add(existing_ag)
+
+        session.commit()
+        logger.info("Successfully seeded stock templates and unified client agents into accounting_agents.")
+    except Exception as err:
+        logger.warning(f"Notice during seed_and_sync_accounting_agents: {err}")
+
 
 
 _migrations_checked = False

@@ -15,6 +15,7 @@ import {
   FileSpreadsheet,
   FileText,
   Landmark,
+  Layers,
   Mail,
   MessageSquare,
   Play,
@@ -22,6 +23,7 @@ import {
   Receipt,
   RefreshCw,
   Scale,
+  Search,
   Server,
   ShieldAlert,
   ShieldCheck,
@@ -35,6 +37,7 @@ import {
   fetchAdminAgentRuns,
   fetchAdminGatewayHealth,
   fetchStockAgentCatalog,
+  promoteAgentToStockTemplate,
   downloadVendorMasterTemplate,
   importVendorsCsv,
   deployStockAgent,
@@ -60,6 +63,14 @@ export const AdminAgentFleetTab: React.FC = () => {
   const [runs, setRuns] = useState<AdminAgentRunEntry[]>([]);
   const [messages, setMessages] = useState<AdminAgentMessageEntry[]>([]);
   const [gatewayHealth, setGatewayHealth] = useState<GatewayHealthData | null>(null);
+
+  // Unified Catalog filtering & promotion state
+  const [catalogScope, setCatalogScope] = useState<'all' | 'stock' | 'deployed'>('all');
+  const [catalogSection, setCatalogSection] = useState<string>('ALL');
+  const [catalogSearch, setCatalogSearch] = useState<string>('');
+  const [isPromoting, setIsPromoting] = useState<string | null>(null);
+  const [stockCount, setStockCount] = useState<number>(5);
+  const [deployedCount, setDeployedCount] = useState<number>(0);
 
   const [statusFilter, setStatusFilter] = useState('');
   const [channelFilter, setChannelFilter] = useState('');
@@ -103,13 +114,26 @@ export const AdminAgentFleetTab: React.FC = () => {
     try {
       const [fleetRes, catalogRes, runsRes, msgRes, gwRes] = await Promise.all([
         fetchAdminAgentFleet(),
-        fetchStockAgentCatalog().catch(() => ({ total_templates: 0, templates: [], virtual_email_domain: 'agents.service4gh.com' })),
+        fetchStockAgentCatalog().catch(() => ({
+          total_count: 5,
+          total_templates: 5,
+          stock_count: 5,
+          deployed_count: 0,
+          templates: [],
+          agents: [],
+          virtual_email_domain: 'agents.service4gh.com',
+        })),
         fetchAdminAgentRuns({ status_filter: statusFilter || undefined, limit: 60 }),
         fetchAdminAgentMessages({ channel: channelFilter || undefined, limit: 60 }),
         fetchAdminGatewayHealth(),
       ]);
       setFleet(fleetRes.agents || []);
-      setCatalog(catalogRes.templates || []);
+      const allAgents = (catalogRes as any).agents?.length
+        ? (catalogRes as any).agents
+        : catalogRes.templates || [];
+      setCatalog(allAgents);
+      setStockCount((catalogRes as any).stock_count ?? (catalogRes.templates?.length || 5));
+      setDeployedCount((catalogRes as any).deployed_count ?? 0);
       setVirtualDomain(catalogRes.virtual_email_domain || 'agents.service4gh.com');
       setRuns(runsRes.runs || []);
       setMessages(msgRes.messages || []);
@@ -232,6 +256,22 @@ export const AdminAgentFleetTab: React.FC = () => {
     }
   };
 
+  const handlePromoteToStock = async (agentId?: string, agentName?: string) => {
+    if (!agentId) return;
+    setIsPromoting(agentId);
+    setError('');
+    try {
+      await promoteAgentToStockTemplate(agentId);
+      setNotice(`Successfully promoted "${agentName || agentId}" to a Global Stock Template in the unified registry.`);
+      addLog('success', `Promoted agent ${agentId} to stock template.`);
+      await loadAll();
+    } catch (err: any) {
+      setError(err.message || 'Failed to promote agent to stock template.');
+    } finally {
+      setIsPromoting(null);
+    }
+  };
+
   const getTemplateIcon = (iconName: string) => {
     switch (iconName) {
       case 'Receipt':
@@ -244,10 +284,35 @@ export const AdminAgentFleetTab: React.FC = () => {
         return Scale;
       case 'BarChart3':
         return BarChart3;
+      case 'Layers':
+        return Layers;
       default:
         return Bot;
     }
   };
+
+  const filteredCatalog = catalog.filter((item) => {
+    if (catalogScope === 'stock' && !item.is_stock_template) return false;
+    if (catalogScope === 'deployed' && item.is_stock_template) return false;
+
+    if (catalogSection !== 'ALL') {
+      const sec = (item.section || '').toUpperCase();
+      if (catalogSection === 'AP' && sec !== 'AP' && sec !== 'F_AP') return false;
+      if (catalogSection !== 'AP' && sec !== catalogSection) return false;
+    }
+
+    if (catalogSearch.trim()) {
+      const q = catalogSearch.trim().toLowerCase();
+      const matchName = (item.name || '').toLowerCase().includes(q);
+      const matchShort = (item.short_name || '').toLowerCase().includes(q);
+      const matchDesc = (item.description || '').toLowerCase().includes(q);
+      const matchClient = (item.client_name || item.client_id || '').toLowerCase().includes(q);
+      const matchBadge = (item.badge || '').toLowerCase().includes(q);
+      if (!matchName && !matchShort && !matchDesc && !matchClient && !matchBadge) return false;
+    }
+
+    return true;
+  });
 
   const runBadge = (status: string) => {
     const s = (status || '').toUpperCase();
@@ -311,7 +376,7 @@ export const AdminAgentFleetTab: React.FC = () => {
       <div className="flex flex-wrap items-center gap-2">
         {[
           { id: 'fleet', label: `Active Deployments (${fleet.length})`, icon: Bot },
-          { id: 'catalog', label: `Stock Agent Catalog (${catalog.length || 5})`, icon: Sparkles },
+          { id: 'catalog', label: `Stock & Pipeline Catalog (${catalog.length || 5})`, icon: Sparkles },
           { id: 'runs', label: `Execution Runs (${runs.length})`, icon: Activity },
           { id: 'messages', label: `Multi-Channel Logs (${messages.length})`, icon: MessageSquare },
           { id: 'gateways', label: 'Email & WhatsApp Gateways', icon: Server },
@@ -443,7 +508,7 @@ export const AdminAgentFleetTab: React.FC = () => {
         </div>
       )}
 
-      {/* SUBVIEW 2: Stock Agent Catalog & Library */}
+      {/* SUBVIEW 2: Stock & Pipeline Catalog & Library */}
       {subView === 'catalog' && (
         <div className="space-y-4">
           <div className="bg-gradient-to-r from-sky-50 via-indigo-50 to-emerald-50 rounded-2xl border border-sky-100 p-5">
@@ -451,10 +516,10 @@ export const AdminAgentFleetTab: React.FC = () => {
               <div>
                 <h3 className="text-sm font-bold text-[#0F172A] flex items-center gap-2">
                   <Sparkles className="w-4 h-4 text-sky-600" />
-                  Stock Accounting Agent Catalog
+                  Unified Accounting Agent &amp; Pipeline Registry
                 </h3>
                 <p className="text-xs text-[#64748B] mt-0.5">
-                  Standardized autonomous agents equipped with domain OCR tools, anti-fraud shields, and multi-channel routing. Deploy to any client organization with 1 click.
+                  Single database registry containing global stock agent templates and live client ingestion pipelines. Platform admins can deploy templates to clients or promote client pipelines into global stock templates.
                 </p>
               </div>
               <div className="text-right">
@@ -464,72 +529,219 @@ export const AdminAgentFleetTab: React.FC = () => {
             </div>
           </div>
 
+          {/* Filtering Controls: Scope, Section, Search */}
+          <div className="bg-white rounded-2xl border border-[#E2E8F0] p-4 space-y-3">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              {/* Scope Pills */}
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold text-[#0F172A] mr-1">Registry Scope:</span>
+                <button
+                  onClick={() => setCatalogScope('all')}
+                  className={`px-3 py-1 rounded-lg text-xs font-mono font-medium border cursor-pointer transition ${
+                    catalogScope === 'all'
+                      ? 'bg-[#F0F9FF] text-[#0284C7] border-[#BAE6FD]'
+                      : 'bg-white text-slate-600 border-[#E2E8F0] hover:bg-slate-50'
+                  }`}
+                >
+                  All Agents ({catalog.length})
+                </button>
+                <button
+                  onClick={() => setCatalogScope('stock')}
+                  className={`px-3 py-1 rounded-lg text-xs font-mono font-medium border cursor-pointer transition ${
+                    catalogScope === 'stock'
+                      ? 'bg-[#F0F9FF] text-[#0284C7] border-[#BAE6FD]'
+                      : 'bg-white text-slate-600 border-[#E2E8F0] hover:bg-slate-50'
+                  }`}
+                >
+                  Stock Templates ({stockCount})
+                </button>
+                <button
+                  onClick={() => setCatalogScope('deployed')}
+                  className={`px-3 py-1 rounded-lg text-xs font-mono font-medium border cursor-pointer transition ${
+                    catalogScope === 'deployed'
+                      ? 'bg-[#F0F9FF] text-[#0284C7] border-[#BAE6FD]'
+                      : 'bg-white text-slate-600 border-[#E2E8F0] hover:bg-slate-50'
+                  }`}
+                >
+                  Client Pipelines &amp; Custom ({deployedCount})
+                </button>
+              </div>
+
+              {/* Search Bar */}
+              <div className="relative min-w-[240px]">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  placeholder="Search agents or pipelines..."
+                  value={catalogSearch}
+                  onChange={(e) => setCatalogSearch(e.target.value)}
+                  className="w-full pl-9 pr-3 py-1.5 bg-slate-50 border border-[#E2E8F0] rounded-xl text-xs text-[#0F172A] placeholder-slate-400 focus:outline-hidden focus:border-sky-500 transition"
+                />
+              </div>
+            </div>
+
+            {/* Section Pills */}
+            <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100">
+              <span className="text-[11px] font-semibold text-slate-500 mr-2">Section:</span>
+              {[
+                { id: 'ALL', label: 'All Sections' },
+                { id: 'AP', label: 'Accounts Payable' },
+                { id: 'AR', label: 'Revenue & Billing' },
+                { id: 'BANK', label: 'Cash & Treasury' },
+                { id: 'GL', label: 'General Ledger' },
+                { id: 'FR', label: 'Financial Reporting' },
+              ].map((sec) => (
+                <button
+                  key={sec.id}
+                  onClick={() => setCatalogSection(sec.id)}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium border cursor-pointer transition ${
+                    catalogSection === sec.id
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  {sec.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Cards Grid */}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {catalog.map((template) => {
-              const Icon = getTemplateIcon(template.icon);
+            {filteredCatalog.map((item) => {
+              const Icon = getTemplateIcon(item.icon || 'Bot');
+              const isStock = item.is_stock_template !== false;
               return (
                 <div
-                  key={template.template_id}
+                  key={item.id || item.template_id}
                   className="bg-white rounded-2xl border border-[#E2E8F0] p-5 shadow-xs flex flex-col justify-between hover:border-sky-300 hover:shadow-md transition"
                 >
                   <div className="space-y-3">
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-center gap-2.5">
-                        <div className="p-2.5 rounded-xl bg-sky-50 border border-sky-100 text-[#0284C7]">
+                        <div className={`p-2.5 rounded-xl border ${
+                          isStock
+                            ? 'bg-sky-50 border-sky-100 text-[#0284C7]'
+                            : 'bg-emerald-50 border-emerald-100 text-emerald-700'
+                        }`}>
                           <Icon className="w-5 h-5" />
                         </div>
                         <div>
-                          <span className="text-[10px] font-mono uppercase tracking-wider font-bold text-[#0284C7] bg-sky-50 px-2 py-0.5 rounded border border-[#BAE6FD]">
-                            {template.badge}
+                          <span className={`text-[10px] font-mono uppercase tracking-wider font-bold px-2 py-0.5 rounded border ${
+                            isStock
+                              ? 'text-[#0284C7] bg-sky-50 border-[#BAE6FD]'
+                              : 'text-emerald-700 bg-emerald-50 border-emerald-200'
+                          }`}>
+                            {item.badge || (isStock ? 'Stock Template' : 'Client Pipeline')}
                           </span>
-                          <h4 className="text-sm font-bold text-[#0F172A] mt-1">{template.short_name}</h4>
+                          <h4 className="text-sm font-bold text-[#0F172A] mt-1">{item.short_name || item.name}</h4>
                         </div>
                       </div>
-                      <span className="text-[11px] font-mono font-semibold text-slate-500 bg-slate-100 px-2 py-0.5 rounded">
-                        {template.live_deployments_count} deployed
-                      </span>
+                      {isStock ? (
+                        <span className="text-[11px] font-mono font-semibold text-slate-500 bg-slate-100 px-2 py-0.5 rounded">
+                          {item.live_deployments_count || 0} deployed
+                        </span>
+                      ) : (
+                        <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
+                          {item.client_name || item.client_id}
+                        </span>
+                      )}
                     </div>
 
-                    <p className="text-xs text-[#64748B] leading-relaxed">{template.description}</p>
+                    <p className="text-xs text-[#64748B] leading-relaxed">
+                      {item.description || item.human_instructions || 'Autonomous accounting agent pipeline.'}
+                    </p>
 
-                    <div>
-                      <h5 className="text-[10px] font-bold uppercase tracking-wider text-slate-400 font-mono mb-1.5">
-                        Core Capabilities
-                      </h5>
-                      <ul className="space-y-1">
-                        {template.capabilities.map((cap, i) => (
-                          <li key={i} className="text-[11px] text-slate-700 flex items-start gap-1.5">
-                            <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
-                            <span>{cap}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
+                    {!isStock && (
+                      <div className="grid grid-cols-2 gap-2 p-2.5 bg-slate-50 rounded-xl border border-slate-100 text-[11px]">
+                        <div>
+                          <span className="text-slate-400 block text-[10px] font-mono">Source / Ingestion</span>
+                          <span className="font-semibold text-slate-700">{item.source_type || 'Email'}</span>
+                        </div>
+                        <div>
+                          <span className="text-slate-400 block text-[10px] font-mono">Schedule</span>
+                          <span className="font-semibold text-slate-700">{item.schedule || 'Daily'}</span>
+                        </div>
+                        <div>
+                          <span className="text-slate-400 block text-[10px] font-mono">Total Runs</span>
+                          <span className="font-semibold text-slate-700 font-mono">{item.total_runs_count || 0} runs</span>
+                        </div>
+                        <div>
+                          <span className="text-slate-400 block text-[10px] font-mono">Status</span>
+                          <span className="font-semibold text-emerald-600 font-mono">
+                            {item.is_active !== false ? 'Active' : 'Paused'}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+
+                    {item.capabilities && item.capabilities.length > 0 && (
+                      <div>
+                        <h5 className="text-[10px] font-bold uppercase tracking-wider text-slate-400 font-mono mb-1.5">
+                          Capabilities &amp; Tools
+                        </h5>
+                        <ul className="space-y-1">
+                          {item.capabilities.slice(0, 4).map((cap, i) => (
+                            <li key={i} className="text-[11px] text-slate-700 flex items-start gap-1.5">
+                              <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                              <span>{cap}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
 
                     <div className="pt-2 border-t border-slate-100 flex flex-wrap gap-1.5">
-                      {template.requires_vendor_master && (
+                      {item.requires_vendor_master && (
                         <span className="text-[10px] font-mono bg-amber-50 text-amber-800 border border-amber-200 px-2 py-0.5 rounded flex items-center gap-1">
                           <ShieldAlert className="w-3 h-3" /> Requires Vendor Master
                         </span>
                       )}
-                      <span className="text-[10px] font-mono bg-slate-100 text-slate-700 px-2 py-0.5 rounded">
-                        Channels: {template.suggested_channels.join(', ')}
-                      </span>
+                      {item.suggested_channels && item.suggested_channels.length > 0 && (
+                        <span className="text-[10px] font-mono bg-slate-100 text-slate-700 px-2 py-0.5 rounded">
+                          Channels: {item.suggested_channels.join(', ')}
+                        </span>
+                      )}
+                      {item.agent_email && (
+                        <span className="text-[10px] font-mono bg-sky-50 text-sky-700 px-2 py-0.5 rounded truncate max-w-full">
+                          {item.agent_email}
+                        </span>
+                      )}
                     </div>
                   </div>
 
                   <div className="mt-5 pt-4 border-t border-slate-100">
-                    <button
-                      onClick={() => openDeployWizard(template)}
-                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold cursor-pointer shadow-xs transition"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      Deploy to Client
-                    </button>
+                    {isStock ? (
+                      <button
+                        onClick={() => openDeployWizard(item)}
+                        className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold cursor-pointer shadow-xs transition"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        Deploy to Client
+                      </button>
+                    ) : (
+                      <button
+                        onClick={() => handlePromoteToStock(item.id || item.template_id, item.name)}
+                        disabled={isPromoting === (item.id || item.template_id)}
+                        className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer shadow-xs transition disabled:opacity-60"
+                      >
+                        {isPromoting === (item.id || item.template_id) ? (
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                        )}
+                        Promote to Stock Template
+                      </button>
+                    )}
                   </div>
                 </div>
               );
             })}
+            {filteredCatalog.length === 0 && (
+              <div className="col-span-full py-12 text-center text-slate-400 bg-white rounded-2xl border border-[#E2E8F0]">
+                No accounting agents or pipelines match the selected filters.
+              </div>
+            )}
           </div>
         </div>
       )}

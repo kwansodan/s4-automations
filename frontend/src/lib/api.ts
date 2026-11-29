@@ -3636,15 +3636,40 @@ export async function fetchAdminGatewayHealth(): Promise<GatewayHealthData> {
   return handleResponse(res, 'Fetch gateway health');
 }
 
-export async function fetchStockAgentCatalog(): Promise<{
+export async function fetchStockAgentCatalog(params?: {
+  scope?: string;
+  section?: string;
+  client_id?: string;
+}): Promise<{
+  total_count: number;
   total_templates: number;
+  stock_count: number;
+  deployed_count: number;
   templates: StockAgentTemplate[];
+  agents: StockAgentTemplate[];
   virtual_email_domain: string;
 }> {
-  const res = await resilientFetch(`/api/v1/admin/agent-catalog`, {
+  const qs = new URLSearchParams();
+  if (params?.scope) qs.set('scope', params.scope);
+  if (params?.section) qs.set('section', params.section);
+  if (params?.client_id) qs.set('client_id', params.client_id);
+  const query = qs.toString() ? `?${qs.toString()}` : '';
+  const res = await resilientFetch(`/api/v1/admin/agent-catalog${query}`, {
     headers: getAuthHeaders(),
   });
   return handleResponse(res, 'Fetch stock agent catalog');
+}
+
+export async function promoteAgentToStockTemplate(agentId: string): Promise<{
+  success: boolean;
+  message?: string;
+  stock_template: StockAgentTemplate;
+}> {
+  const res = await resilientFetch(`/api/v1/admin/agent-catalog/promote-to-stock/${agentId}`, {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+  });
+  return handleResponse(res, 'Promote agent to stock template');
 }
 
 export async function downloadVendorMasterTemplate(clientId: string): Promise<string> {

@@ -284,6 +284,19 @@ export interface StockAgentTemplate {
   default_autonomy: string;
   suggested_channels: string[];
   live_deployments_count: number;
+  id?: string;
+  is_stock_template?: boolean;
+  client_id?: string;
+  client_name?: string;
+  source_type?: string;
+  source_identifier?: string;
+  schedule?: string;
+  human_instructions?: string;
+  agent_email?: string;
+  total_runs_count?: number;
+  last_run_at?: string;
+  last_run_status?: string;
+  is_active?: boolean;
 }
 
 export interface ClientVendorRecord {

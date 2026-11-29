@@ -921,3 +921,204 @@ class MonthEndCloseChecklist(SQLModel, table=True):
     completed_at: Optional[datetime] = Field(default=None)
     created_at: datetime = Field(default_factory=get_utc_now, index=True)
     updated_at: datetime = Field(default_factory=get_utc_now)
+
+
+class AccountingAgent(SQLModel, table=True):
+    """
+    Unified canonical database of all autonomous accounting agents and legacy pipelines.
+    Serves as the single source of truth for both:
+      1. Platform Stock Agent Templates (client_id='GLOBAL_STOCK', is_stock_template=True)
+      2. Tenant-Deployed / Client-Specific Agents & Legacy Pipelines (client_id='anr_group', is_stock_template=False)
+    """
+    __tablename__ = "accounting_agents"
+
+    id: str = Field(primary_key=True, description="Unique agent identifier, e.g. stock_f_ap, pipe_anr_daily_slips")
+    client_id: Optional[str] = Field(default="GLOBAL_STOCK", index=True, description="Client slug or 'GLOBAL_STOCK' for stock templates")
+    organization_id: Optional[str] = Field(default=None, index=True, description="Subscriber organization ID")
+    name: str = Field(index=True, description="Full agent name, e.g. Daily Control Slips OCR, Forwarding AP Agent")
+    short_name: Optional[str] = Field(default=None, description="Short name / label, e.g. F-AP Agent, Daily AR Agent")
+    section: str = Field(default="AR", index=True, description="AR, AP, BANK, GL, FR")
+    category: str = Field(default="Accounting Agent", description="Accounts Payable, Revenue & Billing, Cash & Treasury, etc.")
+    is_stock_template: bool = Field(default=False, index=True, description="True for global stock templates, False for deployed client agents/pipelines")
+    template_id: Optional[str] = Field(default=None, index=True, description="Stock template identifier: f-ap, ar, bank-recon, gl-accountant, financial-reporting")
+    description: Optional[str] = Field(default=None)
+    badge: Optional[str] = Field(default=None, description="Badge text, e.g. Anti-Fraud AP, Revenue Billing, Custom Pipeline")
+    icon: str = Field(default="Bot")
+
+    # Ingestion & Sources (covering legacy pipelines)
+    source_type: str = Field(default="email", description="email, google_drive, bank_feed, webhook, manual, onedrive")
+    source_identifier: Optional[str] = Field(default=None, description="Google Drive folder ID, email address, or sheet name")
+    schedule: Optional[str] = Field(default="Daily @ 08:00 UTC", description="Cron or human schedule string")
+    human_instructions: Optional[str] = Field(default=None, description="Detailed extraction or reconciliation instructions")
+
+    # Omni-Channel Identities
+    agent_email: Optional[str] = Field(default=None, index=True, description="Virtual inbound email e.g. anr-group.f-ap@agents.service4gh.com")
+    whatsapp_enabled: bool = Field(default=True)
+    whatsapp_mode: str = Field(default="platform_shared")
+    whatsapp_phone_number: Optional[str] = Field(default=None)
+    whatsapp_phone_number_id: Optional[str] = Field(default=None)
+    whatsapp_routing_tag: Optional[str] = Field(default=None)
+    whatsapp_webhook_url: Optional[str] = Field(default=None)
+    telegram_enabled: bool = Field(default=True)
+    telegram_bot_username: Optional[str] = Field(default=None)
+    telegram_chat_id: Optional[str] = Field(default=None)
+    telegram_webhook_url: Optional[str] = Field(default=None)
+    email_webhook_url: Optional[str] = Field(default=None)
+    preferred_channel: str = Field(default="EMAIL")
+
+    # Autonomy & Capabilities
+    autonomy_level: str = Field(default="semi_autonomous", description="copilot, semi_autonomous, fully_autonomous")
+    capabilities: List[str] = Field(default_factory=list, sa_column=Column(JSON))
+    default_tools: List[str] = Field(default_factory=list, sa_column=Column(JSON))
+    requires_vendor_master: bool = Field(default=False)
+    suggested_channels: List[str] = Field(default_factory=lambda: ["EMAIL"], sa_column=Column(JSON))
+
+    # Operational State & Telemetry
+    is_active: bool = Field(default=True, index=True)
+    total_runs_count: int = Field(default=0)
+    last_run_at: Optional[datetime] = Field(default=None)
+    last_run_status: Optional[str] = Field(default=None)
+    last_heartbeat_at: Optional[datetime] = Field(default=None)
+    last_run_summary: Dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
+    config_metadata: Dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
+
+    created_at: datetime = Field(default_factory=get_utc_now, index=True)
+    updated_at: datetime = Field(default_factory=get_utc_now)
+
+
+STOCK_AGENT_TEMPLATES: List[Dict[str, Any]] = [
+    {
+        "template_id": "f-ap",
+        "id": "stock_f_ap",
+        "name": "Forwarding Accounts Payable Agent (F-AP)",
+        "short_name": "F-AP Agent",
+        "section": "AP",
+        "category": "Accounts Payable",
+        "description": "Autonomous vendor bill OCR parsing, 3-way PO matching, bank fraud detection, Ghana WHT deduction, and 1-tap mobile controller approvals.",
+        "icon": "Receipt",
+        "badge": "Anti-Fraud AP",
+        "capabilities": [
+            "Inbound Bill OCR Extraction (PDF and Image)",
+            "Approved Vendor Master Anti-Fraud Bank Check",
+            "Business Email Compromise (BEC) Interception",
+            "Multi-Vector Duplicate Bill Prevention",
+            "Ghana GRA WHT (3%, 5%, 7.5%) Calculation",
+            "Direct Zoho / QuickBooks / Odoo Bill Posting",
+        ],
+        "default_tools": [
+            "process_and_post_vendor_invoice",
+            "auto_approve_verified_transactions",
+            "raise_anomaly_clarification_requests",
+            "followup_overdue_information_requests",
+        ],
+        "requires_vendor_master": True,
+        "default_autonomy": "semi_autonomous",
+        "suggested_channels": ["EMAIL", "TELEGRAM", "WHATSAPP"],
+    },
+    {
+        "template_id": "ar",
+        "id": "stock_ar",
+        "name": "Daily Accounts Receivable Agent (AR)",
+        "short_name": "Daily AR Agent",
+        "section": "AR",
+        "category": "Accounts Receivable",
+        "description": "Daily customer sales slips, delivery notes, and waybills ingestion with customer rate-card reconciliation and automated batch customer invoicing.",
+        "icon": "FileSpreadsheet",
+        "badge": "Revenue Billing",
+        "capabilities": [
+            "Customer Delivery Notes and Slips OCR Extraction",
+            "Customer Rate Card and SKU Price Reconciliation",
+            "Automated Batch Customer Invoicing in Zoho Books",
+            "Cross-Agent Handover Ingestion from F-AP",
+            "Discrepancy Exception Management",
+        ],
+        "default_tools": [
+            "generate_draft_invoices_or_bills",
+            "reconcile_storage_vs_ledger",
+            "auto_approve_verified_transactions",
+            "raise_anomaly_clarification_requests",
+        ],
+        "requires_vendor_master": False,
+        "default_autonomy": "semi_autonomous",
+        "suggested_channels": ["EMAIL", "WHATSAPP"],
+    },
+    {
+        "template_id": "bank-recon",
+        "id": "stock_bank_recon",
+        "name": "Bank & Treasury Reconciliation Agent",
+        "short_name": "Bank Recon Agent",
+        "section": "BANK",
+        "category": "Cash & Treasury",
+        "description": "24/7 bank statement and Mobile Money feed parser with automated Chart of Accounts classification and proactive 72h SLA exception querying.",
+        "icon": "Landmark",
+        "badge": "Treasury Recon",
+        "capabilities": [
+            "Automated Bank and MoMo Statement Parsing",
+            "AI-Assisted Chart of Accounts Classification",
+            "MoMo Electronic Transfer Levy and Fee Posting",
+            "Automated 72h SLA Proactive Clarification Inquiries",
+            "Bank Ledger to Subledger Matching",
+        ],
+        "default_tools": [
+            "categorize_bank_transactions",
+            "raise_anomaly_clarification_requests",
+            "followup_overdue_information_requests",
+            "auto_approve_verified_transactions",
+        ],
+        "requires_vendor_master": False,
+        "default_autonomy": "semi_autonomous",
+        "suggested_channels": ["EMAIL", "WHATSAPP", "TELEGRAM"],
+    },
+    {
+        "template_id": "gl-accountant",
+        "id": "stock_gl_accountant",
+        "name": "General Ledger Closing & Adjustments Agent",
+        "short_name": "GL Closing Agent",
+        "section": "GL",
+        "category": "General Ledger",
+        "description": "Autonomous month-end close orchestrator, accruals and depreciation schedule calculator, subledger-to-GL tie-out, and journal vouchers.",
+        "icon": "Scale",
+        "badge": "Period Close",
+        "capabilities": [
+            "Month-End Close Checklist and Runbook Automation",
+            "Prepayments Amortization and Fixed Asset Depreciation",
+            "Inter-Agent Subledger Tie-Out (AR, AP, Bank to GL)",
+            "Pre-Flight Anomaly and Unposted Transactions Audit",
+            "Draft Manual Adjusting Journal Preparation",
+        ],
+        "default_tools": [
+            "suggest_closing_accrual_journals",
+            "post_approved_journal_to_erp",
+            "reconcile_storage_vs_ledger",
+        ],
+        "requires_vendor_master": False,
+        "default_autonomy": "copilot",
+        "suggested_channels": ["EMAIL", "TELEGRAM"],
+    },
+    {
+        "template_id": "financial-reporting",
+        "id": "stock_financial_reporting",
+        "name": "Financial Statement & Board Pack Agent",
+        "short_name": "Financial Reporting Agent",
+        "section": "FR",
+        "category": "Financial Reporting",
+        "description": "Synthesizes IFRS and Ghana GAAP presentation-grade Balance Sheets, P&L, Cash Flow statements, financial ratios, and executive commentary.",
+        "icon": "BarChart3",
+        "badge": "Board Packs",
+        "capabilities": [
+            "IFRS and Ghana GAAP Compliant Balance Sheet and P&L",
+            "Direct and Indirect Method Cash Flow Statements",
+            "Liquidity, Solvency and Profitability Ratio Synthesis",
+            "Executive Narrative and Variance Commentary",
+            "Exportable Board Presentation Reporting Packs",
+        ],
+        "default_tools": [
+            "synthesize_financial_statement_pack",
+        ],
+        "requires_vendor_master": False,
+        "default_autonomy": "semi_autonomous",
+        "suggested_channels": ["EMAIL"],
+    },
+]
+
+

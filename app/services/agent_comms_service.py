@@ -147,15 +147,78 @@ class AgentCommsService:
         return enriched
 
     @classmethod
-    def sync_client_agents_list(cls, client: ClientOrganization) -> List[Dict[str, Any]]:
+    def sync_client_agents_list(
+        cls, client: ClientOrganization, session: Optional[Session] = None
+    ) -> List[Dict[str, Any]]:
         """
         Synchronizes `client.agents` and `client.pipelines`, enriching every agent instance
-        with its dedicated email address and WhatsApp configuration.
+        with its dedicated email address and WhatsApp configuration, and keeping the canonical
+        `accounting_agents` table in sync.
         """
+        from app.models.db_models import AccountingAgent
+
+        db_records: List[AccountingAgent] = []
+        if session is not None:
+            try:
+                db_records = session.exec(
+                    select(AccountingAgent).where(AccountingAgent.client_id == client.id)
+                ).all()
+            except Exception:
+                db_records = []
+
+        # Merge database records with in-memory JSON list
         raw_list = list(client.agents or client.pipelines or [])
+        seen_ids = set()
+        merged_items: List[Dict[str, Any]] = []
+
+        for rec in db_records:
+            rec_dict = rec.model_dump(mode="json")
+            if rec.config_metadata:
+                rec_dict.update({k: v for k, v in rec.config_metadata.items() if k not in rec_dict or not rec_dict[k]})
+            rec_id = str(rec_dict.get("id"))
+            if rec_id and rec_id not in seen_ids:
+                seen_ids.add(rec_id)
+                merged_items.append(rec_dict)
+
+        for item in raw_list:
+            if isinstance(item, dict):
+                i_id = str(item.get("id") or item.get("pipeline_id") or "")
+                if i_id and i_id not in seen_ids:
+                    seen_ids.add(i_id)
+                    merged_items.append(item)
+                    if session is not None:
+                        try:
+                            # Persist newly found agent to accounting_agents table
+                            sec = str(item.get("section") or item.get("pipeline_type") or "AR").upper()
+                            ag_name = str(item.get("name") or f"{client.name} {sec} Agent")
+                            is_pipe = i_id.startswith("pipe_")
+                            new_row = AccountingAgent(
+                                id=i_id,
+                                client_id=client.id,
+                                organization_id=client.organization_id,
+                                name=ag_name,
+                                short_name=item.get("short_name") or ag_name,
+                                section=sec,
+                                is_stock_template=False,
+                                template_id=item.get("template_id"),
+                                description=item.get("description") or item.get("human_instructions"),
+                                badge=item.get("badge") or ("Client Pipeline" if is_pipe else "Custom Agent"),
+                                source_type=item.get("source_type") or "email",
+                                source_identifier=item.get("source_identifier") or item.get("folder_id"),
+                                schedule=item.get("schedule") or "Daily @ 08:00 UTC",
+                                human_instructions=item.get("human_instructions"),
+                                agent_email=item.get("agent_email"),
+                                is_active=bool(item.get("is_active", item.get("active", True))),
+                                config_metadata=item,
+                            )
+                            session.add(new_row)
+                            session.commit()
+                        except Exception:
+                            pass
+
         enriched_list = [
             cls.enrich_agent_metadata(client.id, item, client.custom_config)
-            for item in raw_list
+            for item in merged_items
             if isinstance(item, dict)
         ]
         client.agents = enriched_list
