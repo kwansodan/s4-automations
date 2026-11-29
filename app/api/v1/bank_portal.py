@@ -828,16 +828,16 @@ async def accountant_update_watched_accounts(client_id: str, payload: WatchedAcc
         }
 
 
-def _matches_month_and_year(date_str: str, target_month: Optional[str], target_year: Optional[Any]) -> bool:
+def _matches_month_and_year(date_str: Optional[str], target_month: Optional[str], target_year: Optional[Any]) -> bool:
     """Matches a date string (YYYY-MM-DD or DD/MM/YYYY) against optional target_month and target_year."""
+    has_month_filter = bool(target_month and str(target_month).upper() != "ALL")
+    has_year_filter = bool(target_year is not None and str(target_year).upper() != "ALL")
     if not date_str:
-        return False
+        return not (has_month_filter or has_year_filter)
 
     clean_date = date_str.strip().replace("/", "-")
     parts = clean_date.split("-")
     if len(parts) < 2:
-        has_month_filter = bool(target_month and str(target_month).upper() != "ALL")
-        has_year_filter = bool(target_year is not None and str(target_year).upper() != "ALL")
         return not (has_month_filter or has_year_filter)
 
     # Identify tx_year and tx_month

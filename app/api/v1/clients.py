@@ -1503,6 +1503,7 @@ def prune_duplicate_staged_transactions(db: Session, client_id_aliases: Optional
             StagedTransaction.item_or_description,
             func.count(StagedTransaction.id),
         )
+        .where(StagedTransaction.pipeline_type == "AR")
         .group_by(
             StagedTransaction.client_id,
             StagedTransaction.source_file_name,
@@ -1523,6 +1524,7 @@ def prune_duplicate_staged_transactions(db: Session, client_id_aliases: Optional
             select(StagedTransaction)
             .where(
                 StagedTransaction.client_id == cid,
+                StagedTransaction.pipeline_type == "AR",
                 StagedTransaction.source_file_name == fname,
                 StagedTransaction.item_or_description == desc,
             )

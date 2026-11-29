@@ -350,7 +350,7 @@ async def test_unified_information_requests_control_center_and_portal():
             json={
                 "client_id": "anr_group",
                 "pipeline_type": "GENERAL",
-                "general_title": "October Payroll Summary Schedule",
+                "general_title": f"October Payroll Summary Schedule {uuid.uuid4().hex[:8]}",
                 "party_name": "Monthly Close",
                 "general_amount": 0.0,
                 "query_text": "Please upload the signed October payroll summary sheet.",

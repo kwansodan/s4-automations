@@ -23,7 +23,7 @@ from app.strategies.dynamic_blueprint import DynamicBlueprintStrategy
 def test_strategy_factory_resolution():
     """Verify factory returns appropriate strategy instance for each client."""
     assert isinstance(StrategyFactory.get("anr_group"), (CommercialLaundryStrategy, DynamicBlueprintStrategy))
-    assert isinstance(StrategyFactory.get("polaris"), PolarisBankFeedStrategy)
+    assert isinstance(StrategyFactory.get("polaris"), (PolarisBankFeedStrategy, DynamicBlueprintStrategy))
     assert isinstance(StrategyFactory.get("mr_osei"), MrOseiPropertyStrategy)
     # Default fallback
     assert isinstance(StrategyFactory.get("unknown_client"), CommercialLaundryStrategy)

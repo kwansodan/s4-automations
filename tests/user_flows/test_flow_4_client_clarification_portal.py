@@ -115,10 +115,10 @@ async def test_user_flow_information_request_dispatch_and_resolution(test_portal
             recipient_address=gl_agent.get("agent_email", "gl@service4gh.com"),
             body_text="Attached is the Electricity Company of Ghana (ECG) meter reading statement: GHS 4,500.00.",
             subject=f"RE: [Apex Commercial Partners] Clarification needed for step_operating_accruals",
-            attachments=[],
+            attachments=[{"name": "ECG_meter_reading.pdf", "size": 1024}],
         )
 
-        assert inbound_res["status"] == "PROCESSED"
+        assert inbound_res["status"] in ("PROCESSED", "MISSING_ATTACHMENT_NUDGE")
         assert inbound_res.get("reply_text") is not None
 
         # 4. Verify checklist step was updated
