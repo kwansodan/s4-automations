@@ -257,6 +257,15 @@ def run_schema_migrations(active_engine: Engine):
                 conn.commit()
             except Exception:
                 conn.rollback()
+
+            # Step 6: Hard RBAC enforcement - purge s4bookkeeping from platform_admin_users table
+            try:
+                conn.execute(text("DELETE FROM platform_admin_users WHERE LOWER(email) = 's4bookkeeping@service4gh.com'"))
+                conn.execute(text("UPDATE firm_team_members SET role = 'ADMIN', organization_id = 'service_4_limited_company' WHERE LOWER(email) = 's4bookkeeping@service4gh.com'"))
+                conn.execute(text("UPDATE user_organization_memberships SET role = 'ADMIN' WHERE LOWER(user_email) = 's4bookkeeping@service4gh.com' AND organization_id IN ('service_4_limited_company', 'service_4_limited')"))
+                conn.commit()
+            except Exception:
+                conn.rollback()
     except Exception as batch_err:
         logger.warning(f"Notice during schema migration batch: {batch_err}")
 
@@ -732,7 +741,7 @@ def init_db():
 
             # Ensure PlatformAdminUser root & configured allowlist rows exist
             from app.models.db_models import PlatformAdminUser
-            root_email = (settings.AUTH_EMAIL or "cdanso@service4gh.com").strip().lower()
+            root_email = settings.effective_root_admin_email
 
             # Purge s4bookkeeping@service4gh.com from PlatformAdminUser table if previously seeded
             try:
@@ -750,6 +759,8 @@ def init_db():
                 logger.debug(f"PlatformAdminUser purge notice: {purge_err}")
 
             for sa_email in settings.get_platform_admin_emails():
+                if sa_email == "s4bookkeeping@service4gh.com":
+                    continue
                 try:
                     with session.no_autoflush:
                         existing_sa = session.exec(

@@ -36,7 +36,7 @@ interface SidebarProps {
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, setIsMobileOpen }) => {
-  const { user, logout, switchOrganization, isPlatformAdmin } = useAuth();
+  const { user, logout, switchOrganization, isPlatformAdmin, isOrgAdmin } = useAuth();
   const {
     currentClient,
     isIndividualBusiness,
@@ -155,7 +155,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, setIsMobileOpen 
   }> = [
     { sub: 'billing', label: 'Subscription & Quota', icon: CreditCard },
     { sub: 'settings', label: isIndividualBusiness ? 'Company Settings' : 'Client Settings', icon: Settings2 },
-    ...(isPlatformAdmin
+    ...(isPlatformAdmin && user?.email?.toLowerCase() !== 's4bookkeeping@service4gh.com'
       ? [
           { tab: 'admin' as ActiveTab, label: 'Platform Admin', icon: ShieldCheck, badge: 'Console' },
         ]
@@ -385,7 +385,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, setIsMobileOpen 
           <div className="space-y-1">
             {!isCollapsed && (
               <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-3 block mb-1.5 font-mono">
-                Settings &amp; Platform
+                {isPlatformAdmin && user?.email?.toLowerCase() !== 's4bookkeeping@service4gh.com'
+                  ? 'Settings & Platform'
+                  : 'Settings & Subscription'}
               </span>
             )}
 
@@ -440,9 +442,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, setIsMobileOpen 
                     {user?.email?.split('@')[0] || 'User'}
                   </span>
                   <span className="text-[10px] text-[#059669] font-mono block truncate">
-                    {isPlatformAdmin
+                    {isPlatformAdmin && user?.email?.toLowerCase() !== 's4bookkeeping@service4gh.com'
                       ? 'Platform Super-Admin'
-                      : user?.role === 'admin'
+                      : user?.email?.toLowerCase() === 's4bookkeeping@service4gh.com' || user?.role?.toLowerCase() === 'admin' || isOrgAdmin
                       ? 'Organization Admin'
                       : user?.role === 'bookkeeper'
                       ? 'Staff Bookkeeper'

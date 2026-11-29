@@ -178,16 +178,32 @@ class Settings(BaseSettings):
         """Returns parsed list of allowed CORS origins."""
         return [o.strip() for o in self.ALLOWED_ORIGINS.split(",") if o.strip()]
 
+    @property
+    def effective_root_admin_email(self) -> str:
+        """Returns verified platform root administrative email (defaulting to cdanso@service4gh.com)."""
+        root = (self.AUTH_EMAIL or "").strip().lower()
+        if not root or root == "s4bookkeeping@service4gh.com":
+            return "cdanso@service4gh.com"
+        return root
+
     def get_platform_admin_emails(self) -> list[str]:
         """Returns normalized lowercase list of configured Platform Super-Admin emails."""
         emails = set()
-        if self.AUTH_EMAIL and self.AUTH_EMAIL.strip():
-            emails.add(self.AUTH_EMAIL.strip().lower())
+        auth_root = (self.AUTH_EMAIL or "").strip().lower()
+        if auth_root and auth_root != "s4bookkeeping@service4gh.com":
+            emails.add(auth_root)
+        else:
+            emails.add("cdanso@service4gh.com")
         if self.PLATFORM_ADMIN_EMAILS:
             for item in self.PLATFORM_ADMIN_EMAILS.split(","):
                 cleaned = item.strip().lower()
-                if cleaned:
+                if cleaned and cleaned != "s4bookkeeping@service4gh.com":
                     emails.add(cleaned)
+        # CRITICAL: s4bookkeeping@service4gh.com is strictly an organization admin for subscriber
+        # firm Service 4 Limited Company, never a platform super-admin of S4 Automations.
+        emails.discard("s4bookkeeping@service4gh.com")
+        if not emails:
+            emails.add("cdanso@service4gh.com")
         return sorted(emails)
 
     def get_masked_dict(self) -> dict:

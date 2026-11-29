@@ -48,7 +48,7 @@ class MailjetService:
                     "Messages": [
                         {
                             "From": {
-                                "Email": settings.MAILJET_FROM_EMAIL or "s4bookkeeping@service4gh.com",
+                                "Email": settings.MAILJET_FROM_EMAIL or settings.effective_root_admin_email,
                                 "Name": settings.MAILJET_FROM_NAME or "S4 Automations Security",
                             },
                             "To": [
@@ -88,7 +88,7 @@ class MailjetService:
             try:
                 msg = MIMEMultipart("alternative")
                 msg["Subject"] = subject
-                msg["From"] = settings.SMTP_FROM or settings.MAILJET_FROM_EMAIL or "s4bookkeeping@service4gh.com"
+                msg["From"] = settings.SMTP_FROM or settings.MAILJET_FROM_EMAIL or settings.effective_root_admin_email
                 msg["To"] = to_email
 
                 if text_content:

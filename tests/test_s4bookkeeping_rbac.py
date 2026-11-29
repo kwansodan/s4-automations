@@ -173,3 +173,50 @@ def test_s4bookkeeping_can_access_service4_limited_subclients():
         assert "anr_group" in client_ids or "opera_square" in client_ids or "polaris" in client_ids
     finally:
         app.dependency_overrides.update(saved_overrides)
+
+
+def test_env_override_simulation_cannot_grant_platform_admin():
+    """Verify that even if environment variables in Coolify contain s4bookkeeping, it is stripped and rejected."""
+    orig_emails = settings.PLATFORM_ADMIN_EMAILS
+    orig_auth = settings.AUTH_EMAIL
+    try:
+        settings.PLATFORM_ADMIN_EMAILS = "s4bookkeeping@service4gh.com, otheradmin@service4gh.com"
+        settings.AUTH_EMAIL = "s4bookkeeping@service4gh.com"
+
+        # get_platform_admin_emails must unconditionally discard s4bookkeeping
+        admin_emails = settings.get_platform_admin_emails()
+        assert "s4bookkeeping@service4gh.com" not in admin_emails
+        assert "otheradmin@service4gh.com" in admin_emails
+
+        # is_platform_admin must return False
+        assert AuthService.is_platform_admin("s4bookkeeping@service4gh.com") is False
+    finally:
+        settings.PLATFORM_ADMIN_EMAILS = orig_emails
+        settings.AUTH_EMAIL = orig_auth
+
+
+def test_schema_migration_purges_platform_admin_user_table():
+    """Verify run_schema_migrations raw SQL step actively deletes s4bookkeeping from PlatformAdminUser table."""
+    from app.db.session import run_schema_migrations
+
+    # Manually inject s4bookkeeping into table to simulate stale database state
+    with Session(get_engine()) as db:
+        db.add(
+            PlatformAdminUser(
+                email="s4bookkeeping@service4gh.com",
+                name="Stale Admin",
+                is_active=True,
+                is_root=False,
+            )
+        )
+        db.commit()
+
+    # Run migrations
+    run_schema_migrations(get_engine())
+
+    # Assert s4bookkeeping has been deleted
+    with Session(get_engine()) as db:
+        stale_record = db.exec(
+            select(PlatformAdminUser).where(PlatformAdminUser.email == "s4bookkeeping@service4gh.com")
+        ).first()
+        assert stale_record is None, "Migration must delete s4bookkeeping from PlatformAdminUser table"

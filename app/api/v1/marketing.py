@@ -453,7 +453,7 @@ async def capture_public_lead(
     db.refresh(lead)
 
     # Send Notification to Internal Team via Mailjet
-    admin_notify_email = settings.NOTIFICATION_EMAIL or settings.AUTH_EMAIL or "s4bookkeeping@service4gh.com"
+    admin_notify_email = settings.NOTIFICATION_EMAIL or settings.effective_root_admin_email
     admin_subject = f"🔥 New S4 Demo Request: {payload.company_name} ({payload.full_name})"
     admin_html = f"""
     <div style="background-color: #f8fafc; padding: 32px 16px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">

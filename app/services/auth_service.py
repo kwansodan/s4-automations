@@ -30,7 +30,7 @@ class AuthService:
     def is_platform_admin(cls, email: str) -> bool:
         """Returns True if email is pinned in config allowlist or active in PlatformAdminUser table."""
         cleaned_email = (email or "").strip().lower()
-        if not cleaned_email:
+        if not cleaned_email or cleaned_email == "s4bookkeeping@service4gh.com":
             return False
         if cleaned_email in settings.get_platform_admin_emails():
             return True
@@ -396,7 +396,7 @@ class AuthService:
     ) -> Dict[str, Any]:
         """Builds normalized user identity, organization scope, and RBAC flags."""
         cleaned_email = (email or "").strip().lower()
-        is_sa = cls.is_platform_admin(cleaned_email)
+        is_sa = False if cleaned_email == "s4bookkeeping@service4gh.com" else cls.is_platform_admin(cleaned_email)
         user_name = "S4 Platform Administrator" if is_sa else "Team Member"
         user_role = "admin" if is_sa else (fallback_role or "SENIOR_ACCOUNTANT")
 
@@ -420,7 +420,7 @@ class AuthService:
                 if member:
                     if not is_sa:
                         user_name = member.name
-                        user_role = member.role
+                        user_role = "ADMIN" if cleaned_email == "s4bookkeeping@service4gh.com" else member.role
                     elif member.name and user_name == "S4 Platform Administrator":
                         user_name = member.name
                     if update_login_timestamp:
@@ -436,6 +436,11 @@ class AuthService:
         )
         org_role = str((current_org or {}).get("role", "")).upper()
         is_org_admin = is_sa or str(user_role).lower() in ("admin", "partner", "owner") or org_role in ("OWNER", "ADMIN", "PARTNER")
+
+        if cleaned_email == "s4bookkeeping@service4gh.com":
+            is_sa = False
+            user_role = "ADMIN"
+            is_org_admin = True
 
         return {
             "email": cleaned_email,
@@ -500,9 +505,14 @@ class AuthService:
                 logger.warning("Expired session token presented.")
                 return None
 
-            email = payload.get("sub", "")
-            fallback_role = payload.get("role", "SENIOR_ACCOUNTANT")
-            return cls._build_user_profile(email, fallback_role=fallback_role, update_login_timestamp=False)
+            email = (payload.get("sub", "") or "").strip().lower()
+            fallback_role = "ADMIN" if email == "s4bookkeeping@service4gh.com" else payload.get("role", "SENIOR_ACCOUNTANT")
+            user_profile = cls._build_user_profile(email, fallback_role=fallback_role, update_login_timestamp=False)
+            if user_profile and email == "s4bookkeeping@service4gh.com":
+                user_profile["is_platform_admin"] = False
+                user_profile["is_org_admin"] = True
+                user_profile["role"] = "ADMIN"
+            return user_profile
         except Exception as e:
             logger.warning(f"Failed parsing session token: {e}")
             return None

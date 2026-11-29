@@ -90,7 +90,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let user: AuthUser | null = null;
     try {
       const saved = localStorage.getItem('S4_AUTH_USER');
-      if (saved) user = JSON.parse(saved);
+      if (saved) {
+        user = JSON.parse(saved);
+        if (user && user.email?.toLowerCase() === 's4bookkeeping@service4gh.com') {
+          user.is_platform_admin = false;
+          user.is_org_admin = true;
+          user.role = 'admin';
+        }
+      }
     } catch (e) {
       console.warn('Failed parsing saved user:', e);
     }
@@ -123,26 +130,32 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     fetchCurrentUser()
       .then((res) => {
         if (res?.authenticated && res.user) {
+          const freshUser = { ...res.user };
+          if (freshUser.email?.toLowerCase() === 's4bookkeeping@service4gh.com') {
+            freshUser.is_platform_admin = false;
+            freshUser.is_org_admin = true;
+            freshUser.role = 'admin';
+          }
           setAuthState((prev) => ({
             ...prev,
-            user: res.user,
+            user: freshUser,
           }));
-          localStorage.setItem('S4_AUTH_USER', JSON.stringify(res.user));
+          localStorage.setItem('S4_AUTH_USER', JSON.stringify(freshUser));
           if (typeof window !== 'undefined') {
             window.dispatchEvent(new CustomEvent('s4:auth:changed'));
           }
-          if (!res.user.is_platform_admin) {
+          if (!freshUser.is_platform_admin) {
             localStorage.removeItem('S4_IMPERSONATE_ORG_ID');
             localStorage.removeItem('S4_IMPERSONATE_ORG_META');
             setImpersonatingOrg(null);
-          } else if (res.user.impersonating_org_id && res.user.organization) {
+          } else if (freshUser.impersonating_org_id && freshUser.organization) {
             const meta: ImpersonatingOrgState = {
-              id: res.user.organization.id,
-              name: res.user.organization.name,
-              org_type: res.user.organization.org_type,
-              plan_tier: res.user.organization.plan_tier,
-              subscription_status: res.user.organization.subscription_status,
-              is_active: res.user.organization.is_active,
+              id: freshUser.organization.id,
+              name: freshUser.organization.name,
+              org_type: freshUser.organization.org_type,
+              plan_tier: freshUser.organization.plan_tier,
+              subscription_status: freshUser.organization.subscription_status,
+              is_active: freshUser.organization.is_active,
             };
             localStorage.setItem('S4_IMPERSONATE_ORG_META', JSON.stringify(meta));
             setImpersonatingOrg(meta);
@@ -160,15 +173,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [authState.token]);
 
   const login = (token: string, user: AuthUser) => {
+    const sanitizedUser = { ...user };
+    if (sanitizedUser.email?.toLowerCase() === 's4bookkeeping@service4gh.com') {
+      sanitizedUser.is_platform_admin = false;
+      sanitizedUser.is_org_admin = true;
+      sanitizedUser.role = 'admin';
+    }
     localStorage.setItem('S4_AUTH_TOKEN', token);
-    localStorage.setItem('S4_AUTH_USER', JSON.stringify(user));
+    localStorage.setItem('S4_AUTH_USER', JSON.stringify(sanitizedUser));
     localStorage.removeItem('S4_IMPERSONATE_ORG_ID');
     localStorage.removeItem('S4_IMPERSONATE_ORG_META');
     setImpersonatingOrg(null);
     setAuthState({
       isAuthenticated: true,
       token,
-      user,
+      user: sanitizedUser,
     });
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('s4:auth:changed'));
@@ -283,8 +302,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const isPlatformAdmin = Boolean(authState.user?.is_platform_admin);
-  const isOrgAdmin = Boolean(authState.user?.is_org_admin || authState.user?.role === 'admin' || isPlatformAdmin);
+  const isPlatformAdmin = Boolean(
+    authState.user?.is_platform_admin &&
+    authState.user?.email?.toLowerCase() !== 's4bookkeeping@service4gh.com'
+  );
+  const isOrgAdmin = Boolean(
+    authState.user?.is_org_admin ||
+    authState.user?.role === 'admin' ||
+    authState.user?.email?.toLowerCase() === 's4bookkeeping@service4gh.com' ||
+    isPlatformAdmin
+  );
 
   return (
     <AuthContext.Provider
