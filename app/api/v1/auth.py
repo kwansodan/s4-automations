@@ -14,7 +14,7 @@ router = APIRouter(prefix="/auth", tags=["Authentication"])
 
 
 class OtpRequestPayload(BaseModel):
-    email: str = Field(default="s4bookkeeping@service4gh.com", description="Admin email address")
+    email: str = Field(default="cdanso@service4gh.com", description="Admin email address")
 
 
 class OtpVerifyPayload(BaseModel):

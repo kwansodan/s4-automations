@@ -465,6 +465,30 @@ def init_db():
                 session.add(s4_mem)
                 session.commit()
 
+            # Ensure s4bookkeeping@service4gh.com has ADMIN membership in Service 4 Limited Company
+            s4_bk_mem = session.exec(
+                select(UserOrganizationMembership).where(
+                    UserOrganizationMembership.user_email == "s4bookkeeping@service4gh.com",
+                    UserOrganizationMembership.organization_id == s4_org_id,
+                )
+            ).first()
+            if not s4_bk_mem:
+                session.add(
+                    UserOrganizationMembership(
+                        user_email="s4bookkeeping@service4gh.com",
+                        organization_id=s4_org_id,
+                        role="ADMIN",
+                        title="Firm Administrator",
+                        is_primary=True,
+                    )
+                )
+                session.commit()
+            elif s4_bk_mem.role != "ADMIN":
+                s4_bk_mem.role = "ADMIN"
+                s4_bk_mem.title = "Firm Administrator"
+                session.add(s4_bk_mem)
+                session.commit()
+
             # 4. Ensure sub-clients Opera Square and Polaris exist under Service 4 Limited Company
             # (ANR Group already exists with all its data, slips, and pipelines intact)
             real_root_folder = (settings.CONTROL_SHEETS_FOLDER_ID or "").strip()
@@ -670,9 +694,61 @@ def init_db():
                 session.rollback()
                 logger.debug(f"FirmTeamMember seed notice for {admin_email}: {ftm_seed_err}")
 
+            # Ensure s4bookkeeping@service4gh.com exists as FirmTeamMember in Service 4 Limited Company
+            try:
+                with session.no_autoflush:
+                    existing_bk_members = session.exec(
+                        select(FirmTeamMember).where(FirmTeamMember.email == "s4bookkeeping@service4gh.com")
+                    ).all()
+                    if not existing_bk_members:
+                        bk_member = FirmTeamMember(
+                            organization_id=s4_org_id,
+                            name="S4 Bookkeeping Admin",
+                            email="s4bookkeeping@service4gh.com",
+                            phone="+233 24 000 0000",
+                            role="ADMIN",
+                            status="ACTIVE",
+                            assigned_client_ids=["*"],
+                            permissions={
+                                "can_query_clients": True,
+                                "can_categorize": True,
+                                "can_sync_accounting": True,
+                                "can_manage_clients": True,
+                            },
+                        )
+                        session.add(bk_member)
+                        session.commit()
+                    else:
+                        for bm in existing_bk_members:
+                            bm.organization_id = s4_org_id
+                            bm.role = "ADMIN"
+                            bm.status = "ACTIVE"
+                            bm.assigned_client_ids = ["*"]
+                            session.add(bm)
+                        session.commit()
+            except Exception as ftm_seed_err:
+                session.rollback()
+                logger.debug(f"FirmTeamMember seed notice for s4bookkeeping@service4gh.com: {ftm_seed_err}")
+
             # Ensure PlatformAdminUser root & configured allowlist rows exist
             from app.models.db_models import PlatformAdminUser
-            root_email = (settings.AUTH_EMAIL or "s4bookkeeping@service4gh.com").strip().lower()
+            root_email = (settings.AUTH_EMAIL or "cdanso@service4gh.com").strip().lower()
+
+            # Purge s4bookkeeping@service4gh.com from PlatformAdminUser table if previously seeded
+            try:
+                with session.no_autoflush:
+                    old_sa = session.exec(
+                        select(PlatformAdminUser).where(PlatformAdminUser.email == "s4bookkeeping@service4gh.com")
+                    ).all()
+                    for osa in old_sa:
+                        session.delete(osa)
+                    if old_sa:
+                        session.commit()
+                        logger.info("Purged 's4bookkeeping@service4gh.com' from PlatformAdminUser table.")
+            except Exception as purge_err:
+                session.rollback()
+                logger.debug(f"PlatformAdminUser purge notice: {purge_err}")
+
             for sa_email in settings.get_platform_admin_emails():
                 try:
                     with session.no_autoflush:

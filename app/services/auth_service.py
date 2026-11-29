@@ -55,7 +55,7 @@ class AuthService:
 
         if not is_admin:
             try:
-                from app.models.db_models import FirmTeamMember
+                from app.models.db_models import FirmTeamMember, UserOrganizationMembership
                 with Session(get_engine()) as session:
                     member = session.exec(
                         select(FirmTeamMember)
@@ -64,6 +64,13 @@ class AuthService:
                     ).first()
                     if member:
                         is_team_member = True
+                    else:
+                        uom = session.exec(
+                            select(UserOrganizationMembership)
+                            .where(UserOrganizationMembership.user_email == cleaned_email)
+                        ).first()
+                        if uom:
+                            is_team_member = True
             except Exception as e:
                 logger.error(f"Error checking firm team member table: {e}")
 
@@ -325,14 +332,46 @@ class AuthService:
         cleaned_pwd = password.strip()
         master_pwd = getattr(settings, "ADMIN_MASTER_PASSWORD", "cairo1000")
 
-        if cleaned_email in settings.get_platform_admin_emails() and cleaned_pwd == master_pwd:
+        if cleaned_pwd != master_pwd:
+            return {
+                "success": False,
+                "status": "INVALID_CREDENTIALS",
+                "message": "Invalid admin email or password.",
+            }
+
+        is_sa = cls.is_platform_admin(cleaned_email)
+        is_member = False
+        if not is_sa:
+            try:
+                from app.models.db_models import FirmTeamMember, UserOrganizationMembership
+                with Session(get_engine()) as session:
+                    member = session.exec(
+                        select(FirmTeamMember)
+                        .where(FirmTeamMember.email == cleaned_email)
+                        .where(FirmTeamMember.status.in_(["ACTIVE", "INVITED"]))
+                    ).first()
+                    if member:
+                        is_member = True
+                    else:
+                        uom = session.exec(
+                            select(UserOrganizationMembership)
+                            .where(UserOrganizationMembership.user_email == cleaned_email)
+                        ).first()
+                        if uom:
+                            is_member = True
+            except Exception as ex:
+                logger.debug(f"Error checking team member in password login: {ex}")
+
+        if is_sa or is_member:
             user_profile = cls._build_user_profile(
                 cleaned_email,
-                fallback_role="admin",
+                fallback_role="admin" if is_sa else "ADMIN",
                 update_login_timestamp=True,
             )
             token = cls._create_token(cleaned_email, role=user_profile["role"])
-            logger.info(f"Platform Super-Admin {cleaned_email} authenticated via direct password.")
+            logger.info(
+                f"User {cleaned_email} (platform_admin={user_profile['is_platform_admin']}, org_admin={user_profile['is_org_admin']}) authenticated via direct password."
+            )
             return {
                 "success": True,
                 "status": "AUTHENTICATED",

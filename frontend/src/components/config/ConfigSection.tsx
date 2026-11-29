@@ -893,7 +893,7 @@ export const ConfigSection: React.FC = () => {
                   </label>
                   <input
                     type="email"
-                    value={formData.AUTH_EMAIL || 's4bookkeeping@service4gh.com'}
+                    value={formData.AUTH_EMAIL || 'cdanso@service4gh.com'}
                     onChange={(e) => handleChange('AUTH_EMAIL', e.target.value)}
                     className="w-full bg-white border border-[#E2E8F0] rounded-xl px-3.5 py-2.5 text-xs text-[#0F172A] focus:outline-none focus:border-[#0284C7] font-mono"
                   />
