@@ -260,3 +260,112 @@ def test_client_crud_synchronizes_accounting_agents_table(client, test_setup):
     with Session(get_engine()) as db:
         deleted_agent = db.get(AccountingAgent, "pipe_apex_bank_parser")
         assert deleted_agent is None
+
+
+def test_client_available_agents_endpoint(client, test_setup):
+    """Verifies GET /api/v1/clients/{client_id}/available-agents returns all stock templates with client-specific active status."""
+    cid = test_setup["client_id"]
+    res = client.get(
+        f"/api/v1/clients/{cid}/available-agents",
+        headers={"X-Operator-Role": "firm_admin"},
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["client_id"] == cid
+    assert data["total_available"] >= 5
+
+    available_templates = data["available_agents"]
+    template_ids = [t["template_id"] for t in available_templates]
+
+    # Verify core stock agents exist in library including GL and FR
+    assert any(t in template_ids for t in ("f-ap", "f-ap-agent"))
+    assert any(t in template_ids for t in ("ar", "daily-ar-agent"))
+    assert any(t in template_ids for t in ("bank-recon", "bank-recon-agent"))
+    assert any(t in template_ids for t in ("gl-accountant", "gl-closing-agent"))
+    assert any(t in template_ids for t in ("financial-reporting", "financial-reporting-agent"))
+
+    # In test_setup, apex has an AR pipeline and an AP agent, but no GL or FR agent
+    gl_item = next(t for t in available_templates if t["template_id"] in ("gl-accountant", "gl-closing-agent"))
+    assert gl_item["is_active_for_client"] == False
+    assert gl_item["section"] == "GL"
+
+    fr_item = next(t for t in available_templates if t["template_id"] in ("financial-reporting", "financial-reporting-agent"))
+    assert fr_item["is_active_for_client"] == False
+    assert fr_item["section"] == "FR"
+
+
+def test_client_1_click_activate_stock_agent(client, test_setup):
+    """Verifies 1-click activation of General Ledger and Financial Reporting core agents."""
+    cid = test_setup["client_id"]
+
+    # 1. Activate GL Closing Accountant Agent in 1 click (using alias gl-closing-agent)
+    res_gl = client.post(
+        f"/api/v1/clients/{cid}/agents/activate-stock/gl-closing-agent",
+        json={},
+        headers={"X-Operator-Role": "firm_admin"},
+    )
+    assert res_gl.status_code == 200
+    gl_data = res_gl.json()
+    assert gl_data["success"] == True
+    assert "GL Closing Agent" in gl_data["message"]
+    activated_gl = gl_data["agent"]
+    assert activated_gl["section"] == "GL"
+    assert activated_gl["entity_type"] == "gl_journal"
+    assert "@" in activated_gl["agent_email"]
+    assert activated_gl["whatsapp_routing_tag"] is not None
+
+    # 2. Activate Financial Reporting & Disclosures Agent in 1 click
+    res_fr = client.post(
+        f"/api/v1/clients/{cid}/agents/activate-stock/financial-reporting-agent",
+        json={"custom_name": "Apex Custom FR Reporting Agent"},
+        headers={"X-Operator-Role": "firm_admin"},
+    )
+    assert res_fr.status_code == 200
+    fr_data = res_fr.json()
+    assert fr_data["success"] == True
+    activated_fr = fr_data["agent"]
+    assert activated_fr["name"] == "Apex Custom FR Reporting Agent"
+    assert activated_fr["section"] == "FR"
+    assert activated_fr["entity_type"] == "fr_statement_pack"
+
+    # 3. Verify client.agents and client.pipelines contain both agents
+    with Session(get_engine()) as db:
+        c_org = db.get(ClientOrganization, cid)
+        assert c_org is not None
+        sections = [a.get("section") for a in (c_org.agents or [])]
+        assert "GL" in sections
+        assert "FR" in sections
+
+        # Verify DB accounting_agents table contains them as active agents
+        gl_db = db.exec(
+            select(AccountingAgent).where(
+                AccountingAgent.client_id == cid,
+                AccountingAgent.section == "GL",
+            )
+        ).first()
+        assert gl_db is not None
+        assert gl_db.is_active == True
+
+        fr_db = db.exec(
+            select(AccountingAgent).where(
+                AccountingAgent.client_id == cid,
+                AccountingAgent.section == "FR",
+            )
+        ).first()
+        assert fr_db is not None
+        assert fr_db.is_active == True
+
+    # 4. Verify available-agents endpoint now reflects both as active
+    res_avail = client.get(
+        f"/api/v1/clients/{cid}/available-agents",
+        headers={"X-Operator-Role": "firm_admin"},
+    )
+    assert res_avail.status_code == 200
+    library = res_avail.json()["available_agents"]
+    gl_now = next(t for t in library if t["template_id"] in ("gl-accountant", "gl-closing-agent"))
+    assert gl_now["is_active_for_client"] == True
+    assert gl_now["active_agent_id"] is not None
+
+    fr_now = next(t for t in library if t["template_id"] in ("financial-reporting", "financial-reporting-agent"))
+    assert fr_now["is_active_for_client"] == True
+    assert fr_now["active_agent_id"] is not None

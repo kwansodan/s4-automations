@@ -15,6 +15,8 @@ import type {
   SubledgerTieOutSummary,
   PreFlightDiscoverySummary,
   PostCloseVerificationSummary,
+  AvailableStockAgentItem,
+  IngestionPipeline,
 } from '../types/client';
 import type {
   ClientContact,
@@ -4154,6 +4156,35 @@ export async function fetchFinancialReportDetail(
     headers: getAuthHeaders(),
   });
   return handleResponse<FinancialStatementReportItem>(res, 'Fetch financial report detail');
+}
+
+export async function fetchAvailableClientAgents(clientId: string): Promise<{
+  client_id: string;
+  total_available: number;
+  available_agents: AvailableStockAgentItem[];
+}> {
+  const res = await resilientFetch(`/api/v1/clients/${clientId}/available-agents`, {
+    headers: getAuthHeaders(),
+  });
+  return handleResponse(res, 'Fetch available client agents');
+}
+
+export async function activateStockAgentForClient(
+  clientId: string,
+  templateId: string,
+  payload?: { custom_name?: string; autonomy_level?: string }
+): Promise<{
+  success: boolean;
+  message: string;
+  agent: IngestionPipeline;
+  agents: IngestionPipeline[];
+}> {
+  const res = await resilientFetch(`/api/v1/clients/${clientId}/agents/activate-stock/${templateId}`, {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload || {}),
+  });
+  return handleResponse(res, 'Activate stock agent for client');
 }
 
 

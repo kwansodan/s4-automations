@@ -6,7 +6,7 @@ from typing import List, Dict, Any, Optional
 import re
 from datetime import datetime, timezone
 from fastapi import APIRouter, HTTPException, BackgroundTasks, Depends, UploadFile, File, Form, Query
-from sqlmodel import Session, select
+from sqlmodel import Session, select, or_
 from sqlalchemy.orm.attributes import flag_modified
 from pydantic import BaseModel, Field
 
@@ -885,6 +885,262 @@ async def delete_pipeline(
         details={"agent_id": pipeline_id, "pipeline_id": pipeline_id},
     )
     return client.agents
+
+
+class ActivateStockAgentPayload(BaseModel):
+    custom_name: Optional[str] = Field(default=None, description="Optional custom agent name")
+    autonomy_level: Optional[str] = Field(default="semi_autonomous", description="Autonomy policy")
+
+
+@router.get("/{client_id}/available-agents", summary="List Available Stock Accounting Agents for Client Activation")
+async def list_available_agents_for_client(
+    client_id: str,
+    db: Session = Depends(get_db_session),
+) -> Dict[str, Any]:
+    """
+    Returns the library of standard autonomous accounting agents available to activate for this client,
+    annotated with whether each agent template is already active/configured for this client.
+    """
+    client = db.exec(select(ClientOrganization).where(ClientOrganization.id == client_id)).first()
+    if not client:
+        raise HTTPException(status_code=404, detail=f"Client '{client_id}' not found.")
+
+    from app.services.agent_comms_service import AgentCommsService
+    from app.models.db_models import STOCK_AGENT_TEMPLATES
+
+    active_agents = AgentCommsService.sync_client_agents_list(client, session=db)
+    active_sections = {str(a.get("section") or "").upper(): a for a in active_agents}
+    active_template_ids = {str(a.get("template_id") or ""): a for a in active_agents if a.get("template_id")}
+
+    # Fetch stock templates from AccountingAgent table or STOCK_AGENT_TEMPLATES fallback
+    db_templates = db.exec(
+        select(AccountingAgent).where(AccountingAgent.is_stock_template == True)
+    ).all()
+
+    templates_to_return: List[Dict[str, Any]] = []
+    seen_template_ids = set()
+
+    for ag in db_templates:
+        t_id = ag.template_id or ag.id.replace("stock_", "").replace("_", "-")
+        if t_id in seen_template_ids:
+            continue
+        seen_template_ids.add(t_id)
+
+        sec = (ag.section or "").upper()
+        active_match = active_template_ids.get(t_id) or active_sections.get(sec)
+        is_active = active_match is not None
+
+        item = ag.model_dump(mode="json")
+        if ag.config_metadata:
+            for k, v in ag.config_metadata.items():
+                if k not in item or not item[k]:
+                    item[k] = v
+
+        item["template_id"] = t_id
+        item["is_active_for_client"] = is_active
+        item["active_agent_id"] = active_match.get("id") if active_match else None
+        templates_to_return.append(item)
+
+    for st in STOCK_AGENT_TEMPLATES:
+        t_id = st["template_id"]
+        if t_id not in seen_template_ids:
+            seen_template_ids.add(t_id)
+            sec = st.get("section", "").upper()
+            active_match = active_template_ids.get(t_id) or active_sections.get(sec)
+            templates_to_return.append({
+                **st,
+                "is_stock_template": True,
+                "is_active_for_client": active_match is not None,
+                "active_agent_id": active_match.get("id") if active_match else None,
+            })
+
+    return {
+        "client_id": client_id,
+        "total_available": len(templates_to_return),
+        "available_agents": templates_to_return,
+    }
+
+
+@router.post("/{client_id}/agents/activate-stock/{template_id}", summary="Activate Stock Agent Template for Client")
+async def activate_stock_agent_for_client(
+    client_id: str,
+    template_id: str,
+    payload: Optional[ActivateStockAgentPayload] = None,
+    db: Session = Depends(get_db_session),
+) -> Dict[str, Any]:
+    """
+    Activates an autonomous stock accounting agent for a client in 1 click.
+    Provisions dedicated email, multi-tenant WhatsApp routing tag, tools, and updates both
+    client.agents and the canonical AccountingAgent table.
+    """
+    client = db.exec(select(ClientOrganization).where(ClientOrganization.id == client_id)).first()
+    if not client:
+        raise HTTPException(status_code=404, detail=f"Client '{client_id}' not found.")
+
+    from app.services.agent_comms_service import AgentCommsService
+    from app.models.db_models import STOCK_AGENT_TEMPLATES
+
+    TEMPLATE_ALIASES = {
+        "gl-closing-agent": "gl-accountant",
+        "gl_closing_agent": "gl-accountant",
+        "gl-closing": "gl-accountant",
+        "gl": "gl-accountant",
+        "financial-reporting-agent": "financial-reporting",
+        "financial_reporting_agent": "financial-reporting",
+        "fr": "financial-reporting",
+        "f-ap-agent": "f-ap",
+        "f_ap_agent": "f-ap",
+        "f-ap": "f-ap",
+        "ap": "f-ap",
+        "daily-ar-agent": "ar",
+        "daily_ar_agent": "ar",
+        "ar": "ar",
+        "bank-recon-agent": "bank-recon",
+        "bank_recon_agent": "bank-recon",
+        "bank-recon": "bank-recon",
+        "bank": "bank-recon",
+    }
+    target_tid = template_id.lower().strip()
+    norm_tid = TEMPLATE_ALIASES.get(target_tid, target_tid)
+
+    stock_template = db.exec(
+        select(AccountingAgent).where(
+            AccountingAgent.is_stock_template == True,
+            or_(
+                AccountingAgent.template_id == target_tid,
+                AccountingAgent.template_id == norm_tid,
+                AccountingAgent.id == f"stock_{target_tid}",
+                AccountingAgent.id == f"stock_{target_tid.replace('-', '_')}",
+                AccountingAgent.id == f"stock_{norm_tid}",
+                AccountingAgent.id == f"stock_{norm_tid.replace('-', '_')}",
+            )
+        )
+    ).first()
+
+    template_dict = None
+    if stock_template:
+        template_dict = stock_template.model_dump(mode="json")
+        if stock_template.config_metadata:
+            template_dict.update(stock_template.config_metadata)
+    else:
+        template_dict = next(
+            (t for t in STOCK_AGENT_TEMPLATES if t["template_id"] in (target_tid, norm_tid)),
+            None
+        )
+
+    if not template_dict:
+        raise HTTPException(status_code=404, detail=f"Stock agent template '{template_id}' not found.")
+
+    section = str(template_dict.get("section") or "AR").upper()
+    agent_id = f"agent_{client.id}_{template_id.replace('-', '_')}"
+    agent_name = (payload and payload.custom_name) or f"{client.name} {template_dict.get('short_name', template_dict.get('name', 'Agent'))}"
+    autonomy = (payload and payload.autonomy_level) or template_dict.get("default_autonomy") or "semi_autonomous"
+
+    entity_type_map = {
+        "AP": "ap_vendor_bill",
+        "AR": "ar_sales_invoice",
+        "BANK": "bank_feed",
+        "GL": "gl_journal",
+        "FR": "fr_statement_pack",
+    }
+    entity_type = entity_type_map.get(section, "ar_sales_invoice")
+
+    domain = settings.AGENT_EMAIL_DOMAIN or "agents.service4gh.com"
+    clean_client = re.sub(r"[^a-zA-Z0-9]+", "-", client.id.lower()).strip("-")
+    clean_tmpl = re.sub(r"[^a-zA-Z0-9]+", "-", template_id.lower()).strip("-")
+    virtual_email = f"{clean_client}.{clean_tmpl}@{domain}"
+
+    agent_entry: Dict[str, Any] = {
+        "id": agent_id,
+        "name": agent_name,
+        "short_name": template_dict.get("short_name") or agent_name,
+        "section": section,
+        "pipeline_type": section,
+        "entity_type": entity_type,
+        "template_id": template_id,
+        "autonomy_level": autonomy,
+        "preferred_channel": (template_dict.get("suggested_channels") or ["EMAIL"])[0],
+        "agent_email": virtual_email,
+        "active": True,
+        "is_active": True,
+        "tools": template_dict.get("default_tools", []),
+        "capabilities": template_dict.get("capabilities", []),
+        "schedule": template_dict.get("schedule") or "Daily @ 08:00 UTC",
+        "description": template_dict.get("description"),
+        "badge": template_dict.get("badge"),
+        "icon": template_dict.get("icon", "Bot"),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+    # Enrich metadata for complete webhooks and routing
+    enriched_agent = AgentCommsService.enrich_agent_metadata(client.id, agent_entry, client.custom_config)
+
+    # Upsert into client.agents and client.pipelines
+    current_agents = list(client.agents or [])
+    updated_agents = [a for a in current_agents if a.get("id") != agent_id and a.get("section") != section]
+    updated_agents.append(enriched_agent)
+    client.agents = updated_agents
+    client.pipelines = updated_agents
+    client.updated_at = datetime.now(timezone.utc)
+    flag_modified(client, "agents")
+    flag_modified(client, "pipelines")
+    db.add(client)
+
+    # Upsert into AccountingAgent table
+    db_agent = db.exec(
+        select(AccountingAgent).where(AccountingAgent.id == agent_id, AccountingAgent.client_id == client.id)
+    ).first()
+    if not db_agent:
+        db_agent = AccountingAgent(
+            id=agent_id,
+            client_id=client.id,
+            organization_id=client.organization_id,
+            name=agent_name,
+            short_name=template_dict.get("short_name") or agent_name,
+            section=section,
+            category=template_dict.get("category") or "Autonomous Accounting",
+            is_stock_template=False,
+            template_id=template_id,
+            description=template_dict.get("description"),
+            badge=template_dict.get("badge"),
+            icon=template_dict.get("icon", "Bot"),
+            agent_email=virtual_email,
+            autonomy_level=autonomy,
+            capabilities=template_dict.get("capabilities", []),
+            default_tools=template_dict.get("default_tools", []),
+            requires_vendor_master=bool(template_dict.get("requires_vendor_master", False)),
+            schedule=template_dict.get("schedule") or "Daily @ 08:00 UTC",
+            is_active=True,
+            config_metadata=enriched_agent,
+        )
+    else:
+        db_agent.name = agent_name
+        db_agent.autonomy_level = autonomy
+        db_agent.is_active = True
+        db_agent.config_metadata = enriched_agent
+    db.add(db_agent)
+
+    db.commit()
+    db.refresh(client)
+
+    AuditService.log(
+        client_id=client.id,
+        action="STOCK_AGENT_ACTIVATED",
+        details={
+            "agent_id": agent_id,
+            "template_id": template_id,
+            "name": agent_name,
+            "section": section,
+            "agent_email": virtual_email,
+        },
+    )
+
+    return {
+        "success": True,
+        "message": f"Successfully activated {agent_name} for {client.name}.",
+        "agent": enriched_agent,
+        "agents": client.agents,
+    }
 
 
 def _persist_agent_pipeline_run_stats(

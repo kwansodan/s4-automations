@@ -17,6 +17,8 @@ import {
   fetchAgentRuns,
   updateAgentAutonomyPolicy,
   triggerAgentHeartbeat,
+  fetchAvailableClientAgents,
+  activateStockAgentForClient,
 } from '../../../lib/api';
 import type {
   IngestionPipeline,
@@ -28,6 +30,7 @@ import type {
   TenantWhatsAppConfig,
   AgentAutonomyLevel,
   AgentExecutionRun,
+  AvailableStockAgentItem,
 } from '../../../types/client';
 import { PipelineSetupWizardModal } from '../../modals/PipelineSetupWizardModal';
 import { StreamExecutionResultModal } from '../../modals/StreamExecutionResultModal';
@@ -166,6 +169,14 @@ export const ClientPipelinesTab: React.FC = () => {
   const [updatingAutonomyId, setUpdatingAutonomyId] = useState<string | null>(null);
   const [expandedReceipts, setExpandedReceipts] = useState<Record<string | number, boolean>>({});
 
+  // ---------------------------------------------------------------------------
+  // Library of Available Accounting Agents State
+  // ---------------------------------------------------------------------------
+  const [availableLibrary, setAvailableLibrary] = useState<AvailableStockAgentItem[]>([]);
+  const [isLoadingLibrary, setIsLoadingLibrary] = useState<boolean>(false);
+  const [librarySectionFilter, setLibrarySectionFilter] = useState<string>('ALL');
+  const [isActivatingTemplateId, setIsActivatingTemplateId] = useState<string | null>(null);
+
   useEffect(() => {
     if (agents.length > 0 && (!selectedAgentId || !agents.some((a) => a.id === selectedAgentId))) {
       setSelectedAgentId(agents[0].id);
@@ -244,6 +255,19 @@ export const ClientPipelinesTab: React.FC = () => {
     }
   }, [currentClient?.id, knowledgeCategoryFilter, knowledgeSearch]);
 
+  const loadAvailableLibrary = useCallback(async () => {
+    if (!currentClient?.id) return;
+    setIsLoadingLibrary(true);
+    try {
+      const res = await fetchAvailableClientAgents(currentClient.id);
+      setAvailableLibrary(res.available_agents || []);
+    } catch (err) {
+      console.warn('Could not load available client agents:', err);
+    } finally {
+      setIsLoadingLibrary(false);
+    }
+  }, [currentClient?.id]);
+
   useEffect(() => {
     setAgentRuns([]);
   }, [currentClient?.id]);
@@ -251,7 +275,8 @@ export const ClientPipelinesTab: React.FC = () => {
   useEffect(() => {
     loadWhatsAppConfig();
     loadKnowledge();
-  }, [loadWhatsAppConfig, loadKnowledge]);
+    loadAvailableLibrary();
+  }, [loadWhatsAppConfig, loadKnowledge, loadAvailableLibrary]);
 
   useEffect(() => {
     if (selectedAgentId) {
@@ -344,9 +369,33 @@ export const ClientPipelinesTab: React.FC = () => {
     setIsPipelineModalOpen(true);
   };
 
+  const handle1ClickActivate = async (templateId: string, templateName: string) => {
+    if (!currentClient?.id) return;
+    setIsActivatingTemplateId(templateId);
+    try {
+      addLog('info', `Activating stock agent "${templateName}" for ${currentClient.name}...`);
+      const res = await activateStockAgentForClient(currentClient.id, templateId);
+      addLog('success', res.message || `Activated ${templateName} successfully!`);
+      await refreshClients();
+      await loadAvailableLibrary();
+    } catch (err: any) {
+      addLog('error', `Failed to activate ${templateName}: ${err.message}`);
+      reportError({
+        severity: 'error',
+        category: 'pipeline',
+        title: `Agent Activation Error: ${templateName}`,
+        message: err.message,
+        showToast: true,
+      });
+    } finally {
+      setIsActivatingTemplateId(null);
+    }
+  };
+
   const handleSavePipelineSubmit = async (pipelineData: IngestionPipeline) => {
     await savePipeline(currentClient.id, pipelineData);
     await refreshClients();
+    await loadAvailableLibrary();
     addLog('success', `Saved autonomous agent: "${pipelineData.name}"`);
   };
 
@@ -354,6 +403,8 @@ export const ClientPipelinesTab: React.FC = () => {
     if (!confirm(`Are you sure you want to delete agent "${pipelineName}"?`)) return;
     try {
       await deletePipeline(currentClient.id, pipelineId);
+      await refreshClients();
+      await loadAvailableLibrary();
       addLog('info', `Deleted agent "${pipelineName}" for ${currentClient.name}`);
     } catch (err: any) {
       addLog('error', `Failed to delete agent: ${err.message}`);
@@ -671,10 +722,23 @@ export const ClientPipelinesTab: React.FC = () => {
       </div>
 
       {/* =====================================================================
-          SUB-VIEW 1: ACTIVE AGENTS GRID
+          SUB-VIEW 1: ACTIVE AGENTS GRID & LIBRARY OF AVAILABLE AGENTS
           ===================================================================== */}
       {subView === 'agents' && (
         <>
+          {/* Active Agents Section Header */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-3">
+            <div>
+              <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                <Bot className="w-4 h-4 text-sky-400" />
+                <span>Active Accounting Agents ({agents.length})</span>
+              </h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Agents actively monitoring, ingesting, and communicating on behalf of {currentClient.name}.
+              </p>
+            </div>
+          </div>
+
           {agents.length > 0 ? (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {agents.map((pipe, idx) => {
@@ -1028,180 +1092,253 @@ export const ClientPipelinesTab: React.FC = () => {
               })}
             </div>
           ) : (
-            <div className="glass-panel rounded-2xl p-12 text-center text-slate-400 border border-dashed border-slate-800 space-y-3">
-              <Bot className="w-10 h-10 text-slate-600 mx-auto" />
+            <div className="glass-panel rounded-2xl p-8 text-center text-slate-400 border border-dashed border-slate-800 space-y-3">
+              <Bot className="w-9 h-9 text-slate-600 mx-auto" />
               <h3 className="text-sm font-bold text-white">No Accounting Agents Configured</h3>
               <p className="text-xs text-slate-400 max-w-md mx-auto">
-                Create autonomous accounting agents to parse control slips, supplier bills, or bank statements and communicate via Email and WhatsApp for {currentClient.name}.
+                No active accounting agents are currently configured for {currentClient.name}. Choose an agent from the library below to activate in 1 click, or configure a custom agent.
               </p>
               <button
+                type="button"
                 onClick={() => handleOpenNewPipeline()}
                 className="inline-flex items-center gap-2 bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold px-4 py-2 rounded-xl transition cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>Create First Agent</span>
+                <span>Configure Custom Agent</span>
               </button>
             </div>
           )}
 
-          {/* Available Specialized Accounting Extensions Catalog */}
-          {(() => {
-            const glAgent = agents.find((a) => a.section === 'GL' || a.entity_type === 'gl_journal');
-            const frAgent = agents.find((a) => a.section === 'FR' || a.entity_type === 'fr_statement_pack');
-
-            return (
-              <div className="pt-4 space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-3">
-                  <div>
-                    <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                      <Sparkles className="w-4 h-4 text-purple-400" />
-                      <span>Available Accounting &amp; Reporting Extensions</span>
-                    </h3>
-                    <p className="text-xs text-slate-400 mt-0.5">
-                      Opt-in specialized agents to automate period-end general ledger adjustments and financial statement synthesis.
-                    </p>
-                  </div>
-                  <span className="text-[11px] font-mono text-slate-400 bg-slate-900 px-2.5 py-1 rounded-lg border border-slate-800 self-start sm:self-auto">
-                    Opt-In Extensions
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {/* Extension 1: GL Closing Accountant Agent */}
-                  <div className="glass-panel rounded-2xl p-5 border border-purple-900/40 hover:border-purple-700/60 transition flex flex-col justify-between space-y-4 relative overflow-hidden bg-gradient-to-br from-purple-950/20 via-slate-900/60 to-slate-950/80">
-                    <div>
-                      <div className="flex items-center justify-between mb-3">
-                        <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full border uppercase bg-purple-500/20 text-purple-300 border-purple-500/40 flex items-center gap-1.5">
-                          <Scale className="w-3 h-3 text-purple-400" />
-                          <span>General Ledger (GL)</span>
-                        </span>
-                        {glAgent ? (
-                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 flex items-center gap-1">
-                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_#34d399]" />
-                            <span>Configured &amp; Active</span>
-                          </span>
-                        ) : (
-                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700">
-                            Available (Opt-In)
-                          </span>
-                        )}
-                      </div>
-
-                      <h4 className="text-sm font-bold text-white flex items-center gap-2">
-                        <span>General Ledger Closing Accountant Agent</span>
-                      </h4>
-                      <p className="text-xs text-slate-400 mt-2 leading-relaxed">
-                        Autonomously audits general ledger balances against entity accounting policies, computes straight-line or reducing-balance depreciation (IAS 16), prepayments amortization, operating expense accruals (IAS 37), and drafts balanced manual adjusting journals with technical white papers.
-                      </p>
-
-                      <div className="mt-3.5 flex flex-wrap gap-1.5">
-                        <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-purple-950/60 text-purple-300 border border-purple-800/40">
-                          Period-End Audits
-                        </span>
-                        <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-purple-950/60 text-purple-300 border border-purple-800/40">
-                          Double-Entry Journals
-                        </span>
-                        <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-purple-950/60 text-purple-300 border border-purple-800/40">
-                          White Paper Workings
-                        </span>
-                        <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-purple-950/60 text-purple-300 border border-purple-800/40">
-                          ERP Direct Posting
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="pt-3 border-t border-purple-900/30">
-                      {glAgent ? (
-                        <button
-                          type="button"
-                          onClick={() => handleOpenEditPipeline(glAgent)}
-                          className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-xl bg-purple-600/20 hover:bg-purple-600/30 text-purple-300 hover:text-white border border-purple-500/30 text-xs font-bold transition cursor-pointer"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                          <span>Edit GL Policies &amp; Rules</span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => handleOpenNewPipeline('GL')}
-                          className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold shadow-lg shadow-purple-600/20 transition cursor-pointer"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          <span>Configure &amp; Activate GL Agent</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Extension 2: Financial Reporting Agent */}
-                  <div className="glass-panel rounded-2xl p-5 border border-sky-900/40 hover:border-sky-700/60 transition flex flex-col justify-between space-y-4 relative overflow-hidden bg-gradient-to-br from-sky-950/20 via-slate-900/60 to-slate-950/80">
-                    <div>
-                      <div className="flex items-center justify-between mb-3">
-                        <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full border uppercase bg-sky-500/20 text-sky-300 border-sky-500/40 flex items-center gap-1.5">
-                          <BarChart3 className="w-3 h-3 text-sky-400" />
-                          <span>Financial Reporting (FR)</span>
-                        </span>
-                        {frAgent ? (
-                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 flex items-center gap-1">
-                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_#34d399]" />
-                            <span>Configured &amp; Active</span>
-                          </span>
-                        ) : (
-                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700">
-                            Available (Opt-In)
-                          </span>
-                        )}
-                      </div>
-
-                      <h4 className="text-sm font-bold text-white flex items-center gap-2">
-                        <span>Financial Reporting &amp; Disclosures Agent</span>
-                      </h4>
-                      <p className="text-xs text-slate-400 mt-2 leading-relaxed">
-                        Read-only presentation synthesis agent. Produces complete IFRS or US GAAP financial statement packs (Balance Sheet, Profit &amp; Loss, Direct/Indirect Cash Flows, Statement of Changes in Equity, and Disclosure Notes) from settled general ledger balances.
-                      </p>
-
-                      <div className="mt-3.5 flex flex-wrap gap-1.5">
-                        <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-sky-950/60 text-sky-300 border border-sky-800/40">
-                          IFRS &amp; US GAAP
-                        </span>
-                        <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-sky-950/60 text-sky-300 border border-sky-800/40">
-                          Read-Only Sourcing
-                        </span>
-                        <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-sky-950/60 text-sky-300 border border-sky-800/40">
-                          Cash Flows &amp; Notes
-                        </span>
-                        <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-sky-950/60 text-sky-300 border border-sky-800/40">
-                          Mathematical Balances
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="pt-3 border-t border-sky-900/30">
-                      {frAgent ? (
-                        <button
-                          type="button"
-                          onClick={() => handleOpenEditPipeline(frAgent)}
-                          className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-xl bg-sky-600/20 hover:bg-sky-600/30 text-sky-300 hover:text-white border border-sky-500/30 text-xs font-bold transition cursor-pointer"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                          <span>Edit Reporting Framework</span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => handleOpenNewPipeline('FR')}
-                          className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold shadow-lg shadow-sky-600/20 transition cursor-pointer"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          <span>Configure &amp; Activate FR Agent</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </div>
+          {/* Library of Available Accounting Agents */}
+          <div className="pt-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
+              <div>
+                <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-sky-400" />
+                  <span>Library of Available Accounting Agents</span>
+                </h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Autonomous accounting agents available to activate for {currentClient.name}. Deploy with 1 click or customize configuration.
+                </p>
               </div>
-            );
-          })()}
+
+              {/* Section Filter Pills */}
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {['ALL', 'AP', 'AR', 'BANK', 'GL', 'FR'].map((sec) => (
+                  <button
+                    key={sec}
+                    type="button"
+                    onClick={() => setLibrarySectionFilter(sec)}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                      librarySectionFilter === sec
+                        ? 'bg-sky-600 text-white shadow-sm'
+                        : 'bg-slate-900 text-slate-400 hover:text-white hover:bg-slate-800 border border-slate-800'
+                    }`}
+                  >
+                    {sec === 'ALL' ? 'All Sections' : sec}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {(() => {
+              const filteredLibrary = availableLibrary.filter((item) => {
+                if (librarySectionFilter === 'ALL') return true;
+                return (item.section || '').toUpperCase() === librarySectionFilter;
+              });
+
+              if (isLoadingLibrary && availableLibrary.length === 0) {
+                return (
+                  <div className="p-8 text-center text-slate-400 flex items-center justify-center gap-2">
+                    <RefreshCw className="w-4 h-4 animate-spin text-sky-400" />
+                    <span className="text-xs">Loading available agent library...</span>
+                  </div>
+                );
+              }
+
+              if (filteredLibrary.length === 0) {
+                return (
+                  <div className="p-6 text-center text-slate-500 text-xs">
+                    No available agents matching the "{librarySectionFilter}" filter.
+                  </div>
+                );
+              }
+
+              return (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {filteredLibrary.map((item) => {
+                    const isAP = item.section === 'AP';
+                    const isAR = item.section === 'AR';
+                    const isBank = item.section === 'BANK';
+                    const isGL = item.section === 'GL';
+                    const isFR = item.section === 'FR';
+
+                    const sectionBadgeClass = isAR
+                      ? 'bg-blue-500/20 text-blue-300 border-blue-500/40'
+                      : isAP
+                      ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                      : isBank
+                      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                      : isGL
+                      ? 'bg-purple-500/20 text-purple-300 border-purple-500/40'
+                      : 'bg-sky-500/20 text-sky-300 border-sky-500/40';
+
+                    const cardBorder = isAR
+                      ? 'border-blue-900/40 hover:border-blue-700/60'
+                      : isAP
+                      ? 'border-amber-900/40 hover:border-amber-700/60'
+                      : isBank
+                      ? 'border-emerald-900/40 hover:border-emerald-700/60'
+                      : isGL
+                      ? 'border-purple-900/40 hover:border-purple-700/60'
+                      : 'border-sky-900/40 hover:border-sky-700/60';
+
+                    const cardBg = isAR
+                      ? 'from-blue-950/20 via-slate-900/60 to-slate-950/80'
+                      : isAP
+                      ? 'from-amber-950/20 via-slate-900/60 to-slate-950/80'
+                      : isBank
+                      ? 'from-emerald-950/20 via-slate-900/60 to-slate-950/80'
+                      : isGL
+                      ? 'from-purple-950/20 via-slate-900/60 to-slate-950/80'
+                      : 'from-sky-950/20 via-slate-900/60 to-slate-950/80';
+
+                    const isActive = item.is_active_for_client;
+                    const activeAgent = isActive
+                      ? agents.find((a) => a.id === item.active_agent_id || a.section === item.section)
+                      : null;
+
+                    return (
+                      <div
+                        key={item.template_id}
+                        className={`glass-panel rounded-2xl p-5 border ${cardBorder} transition flex flex-col justify-between space-y-4 relative overflow-hidden bg-gradient-to-br ${cardBg}`}
+                      >
+                        <div>
+                          {/* Header: Section badge & Active status */}
+                          <div className="flex items-center justify-between mb-3">
+                            <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border uppercase flex items-center gap-1.5 ${sectionBadgeClass}`}>
+                              {isGL && <Scale className="w-3 h-3 text-purple-400" />}
+                              {isFR && <BarChart3 className="w-3 h-3 text-sky-400" />}
+                              {isBank && <Landmark className="w-3 h-3 text-emerald-400" />}
+                              {isAP && <ShieldCheck className="w-3 h-3 text-amber-400" />}
+                              {isAR && <Zap className="w-3 h-3 text-blue-400" />}
+                              <span>{item.section} Agent</span>
+                            </span>
+
+                            {isActive ? (
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 flex items-center gap-1">
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_#34d399]" />
+                                <span>Configured &amp; Active</span>
+                              </span>
+                            ) : (
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700">
+                                Available to Activate
+                              </span>
+                            )}
+                          </div>
+
+                          <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                            <span>{item.name}</span>
+                          </h4>
+                          <p className="text-xs text-slate-400 mt-2 leading-relaxed">
+                            {item.description}
+                          </p>
+
+                          {/* Capabilities */}
+                          {item.capabilities && item.capabilities.length > 0 && (
+                            <div className="mt-3.5 space-y-1.5">
+                              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                                Core Capabilities
+                              </span>
+                              <div className="flex flex-wrap gap-1.5">
+                                {item.capabilities.map((cap, cIdx) => (
+                                  <span
+                                    key={cIdx}
+                                    className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-900/90 text-slate-300 border border-slate-800 flex items-center gap-1"
+                                  >
+                                    <CheckCircle2 className="w-2.5 h-2.5 text-sky-400" />
+                                    <span>{cap}</span>
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Omnichannel Badges */}
+                          <div className="mt-3 flex items-center gap-2 flex-wrap">
+                            <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-indigo-950/60 text-indigo-300 border border-indigo-500/30 flex items-center gap-1">
+                              <Mail className="w-2.5 h-2.5" />
+                              <span>Email Enabled</span>
+                            </span>
+                            <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-emerald-950/60 text-emerald-300 border border-emerald-500/30 flex items-center gap-1">
+                              <MessageSquare className="w-2.5 h-2.5" />
+                              <span>WhatsApp Ready</span>
+                            </span>
+                            {item.requires_vendor_master && (
+                              <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-amber-950/60 text-amber-300 border border-amber-500/30">
+                                Vendor Anti-Fraud
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Action Buttons */}
+                        <div className="pt-3 border-t border-slate-800/80">
+                          {isActive && activeAgent ? (
+                            <div className="grid grid-cols-2 gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditPipeline(activeAgent)}
+                                className="flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-750 text-slate-300 hover:text-white border border-slate-700 text-xs font-bold transition cursor-pointer"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                                <span>Edit Config</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedAgentId(activeAgent.id);
+                                  setSubView('comms');
+                                }}
+                                className="flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 hover:text-white border border-indigo-500/30 text-xs font-bold transition cursor-pointer"
+                              >
+                                <MessageSquare className="w-3.5 h-3.5 text-indigo-400" />
+                                <span>Message</span>
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="grid grid-cols-2 gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handle1ClickActivate(item.template_id, item.name)}
+                                disabled={isActivatingTemplateId === item.template_id}
+                                className="flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold shadow-lg shadow-sky-600/20 transition cursor-pointer disabled:opacity-50"
+                              >
+                                {isActivatingTemplateId === item.template_id ? (
+                                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Zap className="w-3.5 h-3.5" />
+                                )}
+                                <span>{isActivatingTemplateId === item.template_id ? 'Activating...' : '+ 1-Click Activate'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenNewPipeline(item.section)}
+                                className="flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-750 text-slate-300 hover:text-white border border-slate-700 text-xs font-bold transition cursor-pointer"
+                              >
+                                <SlidersHorizontal className="w-3.5 h-3.5 text-slate-400" />
+                                <span>Customize</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })()}
+          </div>
         </>
       )}
 

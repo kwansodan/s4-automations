@@ -965,3 +965,24 @@ export interface MonthEndCloseChecklist {
   completed_at?: string | null;
   updated_at: string;
 }
+
+export interface AvailableStockAgentItem {
+  id?: string;
+  template_id: string;
+  name: string;
+  short_name: string;
+  section: AccountingSection;
+  category: string;
+  description: string;
+  badge: string;
+  icon: string;
+  capabilities: string[];
+  default_tools: string[];
+  requires_vendor_master?: boolean;
+  default_autonomy?: string;
+  suggested_channels?: string[];
+  schedule?: string;
+  is_active_for_client: boolean;
+  active_agent_id?: string | null;
+  [key: string]: any;
+}
