@@ -47,29 +47,21 @@ class AgentCommsService:
             logger.debug(f"ensure_table notice for agent_messages: {e}")
 
     @classmethod
-    def format_default_agent_email(cls, client_id: str, agent_id: str, agent_name: str, section: str = "AR") -> str:
-        """Generates a deterministic, human-friendly dedicated email address for an agent instance."""
+    def format_default_agent_email(
+        cls,
+        client_id: str,
+        agent_id: str,
+        agent_name: str,
+        section: str = "AR",
+        tenant_code: Optional[str] = None,
+    ) -> str:
+        """Generates a deterministic, globally unique dedicated email address for an agent instance across tenants."""
         domain = settings.AGENT_EMAIL_DOMAIN or "agents.service4gh.com"
-        c_slug = slugify_token(client_id).replace("_", "-")
-        name_slug = slugify_token(agent_name)
-        if name_slug.startswith(slugify_token(client_id)):
-            name_slug = name_slug[len(slugify_token(client_id)):].strip("_")
-        if not name_slug or len(name_slug) > 28:
-            short_id = re.sub(r"^(?:pipe_|agent_)", "", slugify_token(agent_id))
-            name_slug = short_id or slugify_token(section)
-        name_slug = name_slug.replace("_", "-")
-        return f"{c_slug}.{name_slug}@{domain}"
-
-    @classmethod
-    def format_whatsapp_routing_tag(cls, client_id: str, agent_id: str, section: str = "AR") -> str:
-        """Generates a concise WhatsApp routing handle for an agent (e.g. '@anr_group.ar_slips')."""
-        c_slug = slugify_token(client_id)
-        short_id = re.sub(r"^(?:pipe_|agent_)", "", slugify_token(agent_id))
-        if short_id.startswith(c_slug):
-            short_id = short_id[len(c_slug):].strip("_")
-        if not short_id:
-            short_id = slugify_token(section)
-        return f"@{c_slug}.{short_id}"
+        clean_tenant = re.sub(r"[^a-z0-9]", "", (tenant_code or "sub").lower())[:8] or "sub"
+        c_slug = slugify_token(client_id).replace("_", "-")[:16]
+        uid_short = re.sub(r"[^a-z0-9]", "", client_id.lower())[:4] or "0000"
+        clean_sec = "f-ap" if section.upper() in ("F_AP", "AP") else slugify_token(section or "ar").replace("_", "-")
+        return f"{clean_tenant}-{c_slug}-{uid_short}.{clean_sec}@{domain}"
 
     @classmethod
     def enrich_agent_metadata(
@@ -82,9 +74,8 @@ class AgentCommsService:
         Ensures an agent (pipeline) dictionary has complete Agent Identity & Multi-Channel fields:
           - id, name, section, entity_type
           - agent_email (dedicated email address per agent instance)
-          - whatsapp_enabled, whatsapp_mode ('platform_shared' | 'dedicated_meta' | 'dedicated_twilio')
-          - whatsapp_phone_number, whatsapp_phone_number_id, whatsapp_routing_tag
-          - whatsapp_webhook_url (dedicated SaaS tenant webhook URL)
+          - telegram_enabled, telegram_bot_username, telegram_chat_id
+          - telegram_webhook_url, email_webhook_url
         """
         enriched = dict(agent_data or {})
         agent_id = str(enriched.get("id") or f"agent_{int(datetime.now(timezone.utc).timestamp())}")
@@ -94,30 +85,18 @@ class AgentCommsService:
         agent_name = str(enriched.get("name") or f"{section} Accounting Agent")
         enriched["name"] = agent_name
 
-        if not enriched.get("agent_email"):
-            enriched["agent_email"] = cls.format_default_agent_email(client_id, agent_id, agent_name, section)
-
-        if enriched.get("whatsapp_enabled") is None:
-            enriched["whatsapp_enabled"] = True
-
         custom_cfg = client_custom_config or {}
-        tenant_wa_cfg = custom_cfg.get("whatsapp_config") or {}
-        wa_mode = (
-            enriched.get("whatsapp_mode")
-            or tenant_wa_cfg.get("whatsapp_mode")
-            or ("dedicated_meta" if tenant_wa_cfg.get("whatsapp_phone_number") else "platform_shared")
+        tenant_code = (
+            custom_cfg.get("tenant_id")
+            or custom_cfg.get("tenant_code")
+            or custom_cfg.get("organization_id")
+            or "sub"
         )
-        enriched["whatsapp_mode"] = wa_mode
-        enriched["whatsapp_phone_number"] = (
-            enriched.get("whatsapp_phone_number")
-            or tenant_wa_cfg.get("whatsapp_phone_number")
-            or settings.WHATSAPP_PLATFORM_NUMBER
-        )
-        if tenant_wa_cfg.get("whatsapp_phone_number_id") and not enriched.get("whatsapp_phone_number_id"):
-            enriched["whatsapp_phone_number_id"] = tenant_wa_cfg.get("whatsapp_phone_number_id")
 
-        if not enriched.get("whatsapp_routing_tag"):
-            enriched["whatsapp_routing_tag"] = cls.format_whatsapp_routing_tag(client_id, agent_id, section)
+        if not enriched.get("agent_email"):
+            enriched["agent_email"] = cls.format_default_agent_email(
+                client_id, agent_id, agent_name, section, tenant_code=tenant_code
+            )
 
         enriched.setdefault("autonomy_level", "semi_autonomous")
         enriched.setdefault("schedule_frequency", "daily_morning")
@@ -141,7 +120,6 @@ class AgentCommsService:
         )
 
         base_url = (settings.APP_BASE_URL or "https://aut.service4gh.com").rstrip("/")
-        enriched["whatsapp_webhook_url"] = f"{base_url}/api/v1/agents/webhooks/whatsapp/{client_id}"
         enriched["telegram_webhook_url"] = f"{base_url}/api/v1/agents/webhooks/telegram/{client_id}"
         enriched["email_webhook_url"] = f"{base_url}/api/v1/agents/webhooks/email"
         return enriched

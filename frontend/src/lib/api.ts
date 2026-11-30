@@ -2467,7 +2467,7 @@ export const DEFAULT_LANDING_CONFIG: LandingPageConfig = {
   hero_badge: 'Autonomous AI Accounting Agents Fleet for West Africa',
   hero_headline: 'Autonomous Anti-Fraud AP & Accounting Agents for Modern Enterprises.',
   hero_subheadline:
-    'S4 Automations deploys dedicated autonomous accounting agents into your finance workflow. The Forwarding Accounts Payable (F-AP) Agent intercepts supplier bills via email and WhatsApp, verifies bank accounts against your approved master, calculates Ghana WHT (Act 896), and posts verified draft bills into Zoho Books, QuickBooks, and Odoo.',
+    'S4 Automations deploys dedicated autonomous accounting agents into your finance workflow. The Forwarding Accounts Payable (F-AP) Agent intercepts supplier bills via email and Telegram, verifies bank accounts against your approved master, calculates Ghana WHT (Act 896), and posts verified draft bills into Zoho Books, QuickBooks, and Odoo.',
   hero_primary_cta_text: 'Start 14-Day Free F-AP Pilot',
   hero_primary_cta_action: 'lead_modal',
   hero_secondary_cta_text: 'Explore the Agents Fleet',
@@ -2502,7 +2502,7 @@ export const DEFAULT_LANDING_CONFIG: LandingPageConfig = {
     {
       question: 'How does the F-AP Agent prevent bank account fraud and Business Email Compromise?',
       answer:
-        "Every vendor bill received via email or WhatsApp is checked against your organization's Approved Vendor Master. If an invoice contains bank details or Mobile Money numbers differing from your approved records, the agent immediately holds the bill and alerts your controller via mobile before anything reaches your accounting ledger.",
+        "Every vendor bill received via email or Telegram is checked against your organization's Approved Vendor Master. If an invoice contains bank details or Mobile Money numbers differing from your approved records, the agent immediately holds the bill and alerts your controller via mobile before anything reaches your accounting ledger.",
     },
     {
       question: 'How does the agent calculate Ghana Withholding Tax (WHT) under Act 896?',
@@ -2512,7 +2512,7 @@ export const DEFAULT_LANDING_CONFIG: LandingPageConfig = {
     {
       question: 'Do our suppliers need to install an app or log into a portal?',
       answer:
-        'No. Suppliers simply email invoices to your dedicated agent mailbox (e.g. company.f-ap@agents.service4gh.com) or send bill photos to our verified WhatsApp bot. The agent autonomously extracts and processes the bills.',
+        'No. Suppliers simply email invoices to your dedicated agent mailbox (e.g. company.f-ap@agents.service4gh.com) or send bill files to our verified Telegram bot. The agent autonomously extracts and processes the bills.',
     },
     {
       question: 'Can we sync our existing vendors directly from Zoho Books or QuickBooks?',
@@ -2522,7 +2522,7 @@ export const DEFAULT_LANDING_CONFIG: LandingPageConfig = {
     {
       question: 'How much does the F-AP Agent cost after the 14-day free pilot?',
       answer:
-        'Pricing is flat and transparent at GHS 500 / month per entity, which includes 500 processed bills, full bank fraud verification, Ghana WHT calculations, email and WhatsApp bot ingestion, and mobile approvals.',
+        'Pricing is flat and transparent at GHS 500 / month per entity, which includes 500 processed bills, full bank fraud verification, Ghana WHT calculations, email and Telegram bot ingestion, and mobile approvals.',
     },
   ],
 
@@ -2541,7 +2541,7 @@ export const DEFAULT_LANDING_CONFIG: LandingPageConfig = {
         'Business Email Compromise (BEC) Interception',
         'Ghana GRA WHT (3%, 5%, 7.5%) Deduction',
         '1-Click Monthly GRA WHT Schedule CSV Export',
-        'Dedicated Virtual Mailbox & WhatsApp Bot',
+        'Dedicated Virtual Mailbox & Telegram Bot',
         '1-Tap Mobile Controller Approvals',
       ],
       cta_text: 'Start 14-Day Free Pilot',
@@ -2579,7 +2579,7 @@ export const DEFAULT_LANDING_CONFIG: LandingPageConfig = {
         '2,000 pooled documents / month',
         'Real-time Multi-Way Bank & MoMo Reconciliation',
         'Automated Monthly IFRS Reporting Drafts',
-        'Dedicated WhatsApp VIP Controller Desk',
+        'Dedicated Telegram VIP Controller Desk',
         'Priority SLA & Custom Blueprint Mapping',
       ],
       cta_text: 'Start Full Fleet Pilot',
@@ -3346,7 +3346,7 @@ export async function sendAgentMessage(
   agentId: string,
   payload: {
     message: string;
-    channel?: 'IN_APP' | 'EMAIL' | 'WHATSAPP';
+    channel?: 'IN_APP' | 'EMAIL' | 'TELEGRAM';
     sender_address?: string;
     subject?: string;
     dispatch_external?: boolean;
@@ -3371,36 +3371,6 @@ export async function sendAgentMessage(
     body: JSON.stringify(payload),
   });
   return handleResponse(res, `Send message to agent ${agentId}`);
-}
-
-export async function fetchTenantWhatsAppConfig(
-  clientId: string
-): Promise<import('../types/client').TenantWhatsAppConfig> {
-  const res = await resilientFetch(`/api/v1/agents/${clientId}/whatsapp-config`, {
-    headers: getAuthHeaders(),
-  });
-  return handleResponse<import('../types/client').TenantWhatsAppConfig>(res, `Fetch WhatsApp config for ${clientId}`);
-}
-
-export async function saveTenantWhatsAppConfig(
-  clientId: string,
-  payload: {
-    whatsapp_mode: 'platform_shared' | 'dedicated_meta' | 'dedicated_twilio';
-    whatsapp_phone_number?: string;
-    whatsapp_phone_number_id?: string;
-    whatsapp_waba_id?: string;
-    whatsapp_access_token?: string;
-    whatsapp_verify_token?: string;
-    twilio_account_sid?: string;
-    twilio_auth_token?: string;
-  }
-): Promise<import('../types/client').TenantWhatsAppConfig & { success: boolean }> {
-  const res = await resilientFetch(`/api/v1/agents/${clientId}/whatsapp-config`, {
-    method: 'PUT',
-    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify(payload),
-  });
-  return handleResponse(res, `Save WhatsApp config for ${clientId}`);
 }
 
 export async function executeAgentGoal(

@@ -64,6 +64,7 @@ import {
   BarChart3,
   ShieldCheck,
   Download,
+  Send,
 } from 'lucide-react';
 
 interface PipelineSetupWizardModalProps {
@@ -75,6 +76,7 @@ interface PipelineSetupWizardModalProps {
   initialPipeline?: IngestionPipeline | null;
   targetAccountingSoftware?: string;
   defaultSection?: AccountingSection;
+  initialStep?: number;
 }
 
 const SERVICE_ACCOUNT_EMAIL = 's4-vision-ingest@s4-automations.iam.gserviceaccount.com';
@@ -324,11 +326,12 @@ export const PipelineSetupWizardModal: React.FC<PipelineSetupWizardModalProps> =
   initialPipeline,
   targetAccountingSoftware = 'zoho_books',
   defaultSection,
+  initialStep = 1,
 }) => {
   const { addLog, config } = useAutomation();
   const serviceAccountEmail = config?.GOOGLE_SERVICE_ACCOUNT_EMAIL || SERVICE_ACCOUNT_EMAIL;
 
-  const [step, setStep] = useState<number>(1);
+  const [step, setStep] = useState<number>(initialStep || 1);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
@@ -336,11 +339,13 @@ export const PipelineSetupWizardModal: React.FC<PipelineSetupWizardModalProps> =
   const [pipeId, setPipeId] = useState<string>('');
   const [name, setName] = useState<string>('');
   const [agentEmail, setAgentEmail] = useState<string>('');
-  const [whatsappRoutingTag, setWhatsappRoutingTag] = useState<string>('');
   const [section, setSection] = useState<AccountingSection>('AR');
   const [entityType, setEntityType] = useState<AccountingEntityType>('ar_sales_invoice');
-  const [sourceType, setSourceType] = useState<'google_drive' | 'onedrive' | 'email' | 'webhook' | 'whatsapp' | 'manual' | 'bank_feed'>('google_drive');
+  const [sourceType, setSourceType] = useState<'google_drive' | 'onedrive' | 'email' | 'webhook' | 'telegram' | 'manual' | 'bank_feed'>('google_drive');
   const [sourceIdentifier, setSourceIdentifier] = useState<string>('');
+  const [telegramBotToken, setTelegramBotToken] = useState<string>('');
+  const [telegramChatId, setTelegramChatId] = useState<string>('');
+  const [telegramBotUsername, setTelegramBotUsername] = useState<string>('');
   const [defaultAccountCode, setDefaultAccountCode] = useState<string>('');
   const [autoPostToZoho, setAutoPostToZoho] = useState<boolean>(false);
   const [isActive, setIsActive] = useState<boolean>(true);
@@ -613,12 +618,15 @@ export const PipelineSetupWizardModal: React.FC<PipelineSetupWizardModalProps> =
   // Initialize or reset form when modal opens
   useEffect(() => {
     if (isOpen) {
+      setStep(initialStep || 1);
       setIsCustomMode(false);
       if (initialPipeline) {
         setPipeId(initialPipeline.id);
         setName(initialPipeline.name);
         setAgentEmail(initialPipeline.agent_email || '');
-        setWhatsappRoutingTag(initialPipeline.whatsapp_routing_tag || '');
+        setTelegramBotToken(initialPipeline.telegram_bot_token || initialPipeline.source_config?.telegram_bot_token || '');
+        setTelegramChatId(initialPipeline.telegram_chat_id || initialPipeline.source_config?.telegram_chat_id || '');
+        setTelegramBotUsername(initialPipeline.telegram_bot_username || initialPipeline.source_config?.telegram_bot_username || '');
         setSection(initialPipeline.section);
         setEntityType(initialPipeline.entity_type);
         setSourceType(initialPipeline.source_type as any || 'google_drive');
@@ -729,7 +737,9 @@ export const PipelineSetupWizardModal: React.FC<PipelineSetupWizardModalProps> =
         setPipeId(newId);
         setName('');
         setAgentEmail('');
-        setWhatsappRoutingTag('');
+        setTelegramBotToken('');
+        setTelegramChatId('');
+        setTelegramBotUsername('');
         const initialSec = defaultSection || 'AR';
         setSection(initialSec);
         if (initialSec === 'BANK') {
@@ -742,7 +752,7 @@ export const PipelineSetupWizardModal: React.FC<PipelineSetupWizardModalProps> =
           setSourceType('email');
           setDefaultAccountCode('5000 - Cost of Goods Sold (Inventory)');
           setScheduleFrequency('realtime_event');
-          setCronScheduleHuman('Real-Time on Inbound Email/WhatsApp');
+          setCronScheduleHuman('Real-Time on Inbound Email/Telegram');
           setApBankFraudStrictness('STRICT_BLOCK');
           setApWhtApplicable(true);
           setApWhtGoodsRate(3.0);
@@ -875,6 +885,13 @@ export const PipelineSetupWizardModal: React.FC<PipelineSetupWizardModalProps> =
       });
       return;
     }
+    if (sourceType === 'telegram' && !telegramBotToken.trim()) {
+      setProbeResult({
+        success: false,
+        message: 'Please enter a Telegram Bot Token first.',
+      });
+      return;
+    }
     setIsProbing(true);
     setProbeResult(null);
     try {
@@ -886,16 +903,22 @@ export const PipelineSetupWizardModal: React.FC<PipelineSetupWizardModalProps> =
           tenant_id: oneDriveTenantId,
           client_id: oneDriveClientId,
           drive_id: sourceType === 'onedrive' ? sourceIdentifier : undefined,
+          telegram_bot_token: telegramBotToken.trim() || undefined,
+          telegram_chat_id: telegramChatId.trim() || undefined,
         },
       });
       const driveCheck = res.checks?.find((c: any) => c.target === 'Google Drive Folder');
+      const tgCheck = res.checks?.find((c: any) => c.target === 'Telegram Bot API Channel');
       setProbeResult({
         success: res.success !== false,
-        message: driveCheck?.message || res.summary || `Channel connectivity confirmed for ${sourceType}.`,
+        message: tgCheck?.message || driveCheck?.message || res.summary || `Channel connectivity confirmed for ${sourceType}.`,
         details: res.checks,
         detected_month_folders: driveCheck?.detected_month_folders,
         suggested_hierarchy: driveCheck?.suggested_hierarchy,
       });
+      if (tgCheck?.bot_username) {
+        setTelegramBotUsername(tgCheck.bot_username);
+      }
       addLog('success', `✅ [STREAM PROBE] Successfully probed ${sourceType} connection for stream "${name}".`);
     } catch (err: any) {
       setProbeResult({
@@ -950,8 +973,10 @@ export const PipelineSetupWizardModal: React.FC<PipelineSetupWizardModalProps> =
         id: pipeId || `pipe_${Date.now()}`,
         name: name.trim(),
         agent_email: agentEmail.trim() || undefined,
-        whatsapp_routing_tag: whatsappRoutingTag.trim() || undefined,
-        whatsapp_enabled: true,
+        telegram_enabled: sourceType === 'telegram' || Boolean(telegramBotToken.trim()),
+        telegram_bot_token: telegramBotToken.trim() || undefined,
+        telegram_chat_id: telegramChatId.trim() || undefined,
+        telegram_bot_username: telegramBotUsername.trim() || undefined,
         section,
         entity_type: entityType,
         source_type: sourceType,
@@ -1037,6 +1062,9 @@ export const PipelineSetupWizardModal: React.FC<PipelineSetupWizardModalProps> =
               ? Number(customDueDays)
               : undefined,
           custom_terms_note: overrideDateRules && customTermsNote.trim() ? customTermsNote.trim() : undefined,
+          telegram_bot_token: telegramBotToken.trim() || undefined,
+          telegram_chat_id: telegramChatId.trim() || undefined,
+          telegram_bot_username: telegramBotUsername.trim() || undefined,
         },
       };
 
@@ -1085,7 +1113,7 @@ export const PipelineSetupWizardModal: React.FC<PipelineSetupWizardModalProps> =
                 </span>
               </div>
               <p className="text-xs text-[#64748B]">
-                Define agent identity, dedicated email &amp; WhatsApp channels, document classification, and schedule.
+                Define agent identity, dedicated email &amp; Telegram channels, document classification, and schedule.
               </p>
             </div>
           </div>
@@ -1150,31 +1178,17 @@ export const PipelineSetupWizardModal: React.FC<PipelineSetupWizardModalProps> =
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                    Dedicated Agent Email Address (Optional Override)
-                  </label>
-                  <input
-                    type="text"
-                    value={agentEmail}
-                    onChange={(e) => setAgentEmail(e.target.value)}
-                    placeholder="Auto-generated (@agents.s4automations.com)"
-                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-xs text-sky-300 font-mono placeholder-slate-500 focus:outline-none focus:border-sky-500"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                    WhatsApp Routing Tag (Shared Gateway)
-                  </label>
-                  <input
-                    type="text"
-                    value={whatsappRoutingTag}
-                    onChange={(e) => setWhatsappRoutingTag(e.target.value)}
-                    placeholder={`@${clientId}-${section.toLowerCase()}`}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-xs text-emerald-300 font-mono placeholder-slate-500 focus:outline-none focus:border-sky-500"
-                  />
-                </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                  Dedicated Agent Email Address (Optional Override)
+                </label>
+                <input
+                  type="text"
+                  value={agentEmail}
+                  onChange={(e) => setAgentEmail(e.target.value)}
+                  placeholder="Auto-generated (e.g. org-client-uid.f-ap@agents.service4gh.com)"
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-xs text-sky-300 font-mono placeholder-slate-500 focus:outline-none focus:border-sky-500"
+                />
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -2141,7 +2155,7 @@ export const PipelineSetupWizardModal: React.FC<PipelineSetupWizardModalProps> =
                     ...(section === 'AP'
                       ? [
                           { id: 'email', label: 'Inbound Email Forwarding', icon: Mail, desc: 'Dedicated agent mailbox' },
-                          { id: 'whatsapp', label: 'WhatsApp Bot', icon: MessageSquare, desc: 'Live Omnichannel' },
+                          { id: 'telegram', label: 'Telegram Bot', icon: Send, desc: 'Instant chat & mobile bills' },
                           { id: 'google_drive', label: 'Google Drive', icon: Folder, desc: 'Optional batch folder' },
                           { id: 'onedrive', label: 'OneDrive / SharePoint', icon: Cloud, desc: 'Microsoft 365 drive' },
                           { id: 'webhook', label: 'Inbound Webhook', icon: Zap, desc: 'ERP / POS push' },
@@ -2151,8 +2165,8 @@ export const PipelineSetupWizardModal: React.FC<PipelineSetupWizardModalProps> =
                           { id: 'google_drive', label: 'Google Drive', icon: Folder, desc: 'Shared folder' },
                           { id: 'onedrive', label: 'OneDrive / SharePoint', icon: Cloud, desc: 'Microsoft 365 drive' },
                           { id: 'email', label: 'Inbound Email Alias', icon: Mail, desc: 'Forwarding mailbox' },
+                          { id: 'telegram', label: 'Telegram Bot', icon: Send, desc: 'Instant chat & customer slips' },
                           { id: 'webhook', label: 'Inbound Webhook', icon: Zap, desc: 'ERP / POS push' },
-                          { id: 'whatsapp', label: 'WhatsApp Bot', icon: MessageSquare, desc: 'Live Omnichannel' },
                           { id: 'manual', label: 'Manual Upload', icon: FileText, desc: 'Staging dropzone' },
                         ]),
                   ].map((type) => {
@@ -2516,7 +2530,7 @@ export const PipelineSetupWizardModal: React.FC<PipelineSetupWizardModalProps> =
                   <div>
                     <span className="font-semibold text-white block">Omnichannel Batch Folder Notice:</span>
                     <p className="text-[11px] text-slate-400 mt-0.5">
-                      Cloud storage monitoring is an optional batch channel for scanning shared supplier folders. The agent's dedicated virtual email (<code className="text-sky-300 font-mono">{agentEmail || `${(clientId || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'client'}.f-ap@agents.service4gh.com`}</code>) and WhatsApp bot remain active simultaneously.
+                      Cloud storage monitoring is an optional batch channel for scanning shared supplier folders. The agent's dedicated virtual email (<code className="text-sky-300 font-mono">{agentEmail || `${(clientId || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'client'}.f-ap@agents.service4gh.com`}</code>) and Telegram bot remain active simultaneously.
                     </p>
                   </div>
                 </div>
@@ -2619,51 +2633,102 @@ export const PipelineSetupWizardModal: React.FC<PipelineSetupWizardModalProps> =
                 </div>
               )}
 
-              {sourceType === 'whatsapp' && (
+              {sourceType === 'telegram' && (
                 <div className="space-y-3 pt-2 border-t border-slate-800">
-                  <div className="bg-emerald-950/30 border border-emerald-500/40 rounded-xl p-3.5 space-y-2.5 text-xs text-slate-300">
+                  <div className="bg-sky-950/30 border border-sky-500/40 rounded-xl p-3.5 space-y-3 text-xs text-slate-300">
                     <div className="flex items-center justify-between">
                       <span className="font-bold text-white flex items-center gap-1.5">
-                        <MessageSquare className="w-4 h-4 text-emerald-400" />
-                        <span>WhatsApp Omnichannel Ingestion Bot</span>
+                        <Send className="w-4 h-4 text-sky-400" />
+                        <span>Telegram Bot Conversational Ingestion</span>
                       </span>
-                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-bold">
-                        Live Omnichannel
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-300 border border-sky-500/30 font-bold">
+                        {telegramBotUsername ? `Linked: ${telegramBotUsername}` : 'Live Telegram Bot'}
                       </span>
                     </div>
                     <p className="text-slate-300 text-[11px] leading-relaxed">
-                      Suppliers, site managers, and delivery drivers can send photos of bills, paper receipts, or MoMo payment SMS directly to this agent's WhatsApp line. The agent immediately extracts amounts, cross-checks against the vendor master, and stages the bill.
+                      Suppliers, accountants, site managers, and controllers can forward vendor invoice PDFs, photo receipts, or Mobile Money payment alerts directly to this Telegram bot or group. Inbound documents are instantly processed by Gemini OCR and checked against your approved vendor master.
                     </p>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
-                      <div className="p-2.5 bg-slate-950 border border-slate-800 rounded-lg space-y-1">
-                        <span className="text-[10px] text-slate-400 block font-semibold">Dedicated WhatsApp Number:</span>
-                        <div className="flex items-center justify-between">
-                          <span className="font-mono text-xs font-bold text-emerald-300">+233 24 000 0000</span>
-                          <button
-                            type="button"
-                            onClick={() => copyToClipboard('+233240000000', 'wa_num')}
-                            className="text-[10px] text-emerald-400 hover:underline cursor-pointer"
-                          >
-                            {copiedKey === 'wa_num' ? 'Copied' : 'Copy'}
-                          </button>
+                    {/* Step-by-Step Telegram Setup Guide Card */}
+                    <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-3 space-y-2 text-xs">
+                      <div className="flex items-center gap-1.5 text-sky-400 font-semibold text-[11px]">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>Telegram Bot Setup Guide (3 Simple Steps)</span>
+                      </div>
+                      <div className="space-y-2 text-[11px] text-slate-300 leading-relaxed">
+                        <div className="p-2 bg-slate-900/80 rounded-lg border border-slate-800">
+                          <strong className="text-white block mb-0.5">Step 1: Create your Bot with @BotFather</strong>
+                          <span>
+                            Open Telegram and search for{' '}
+                            <a
+                              href="https://t.me/BotFather"
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-sky-400 underline font-semibold"
+                            >
+                              @BotFather
+                            </a>
+                            . Send <code>/newbot</code>, choose a friendly display name and a username ending in <code>bot</code>, then copy the generated HTTP API Token.
+                          </span>
+                        </div>
+
+                        <div className="p-2 bg-slate-900/80 rounded-lg border border-slate-800">
+                          <strong className="text-white block mb-0.5">Step 2: Start Bot or Add to Finance Group</strong>
+                          <span>
+                            Open your newly created bot and click <strong>Start</strong> (or add it to your organization's finance group). To find your numeric Chat ID, message{' '}
+                            <a
+                              href="https://t.me/userinfobot"
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-sky-400 underline font-semibold"
+                            >
+                              @userinfobot
+                            </a>
+                            {' '}on Telegram or forward any message from your group to it.
+                          </span>
+                        </div>
+
+                        <div className="p-2 bg-slate-900/80 rounded-lg border border-slate-800">
+                          <strong className="text-white block mb-0.5">Step 3: Test and Forward Bills</strong>
+                          <span>
+                            Enter your Bot Token and Chat ID below and click <strong>Test Telegram Channel Connection</strong>. Once verified, any team member or vendor can drop invoices into the chat.
+                          </span>
                         </div>
                       </div>
+                    </div>
 
-                      <div className="p-2.5 bg-slate-950 border border-slate-800 rounded-lg space-y-1">
-                        <span className="text-[10px] text-slate-400 block font-semibold">Tenant Routing Tag:</span>
-                        <div className="flex items-center justify-between">
-                          <span className="font-mono text-xs font-bold text-white">
-                            {whatsappRoutingTag || `#AP-${(clientId || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'CLIENT'}`}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => copyToClipboard(whatsappRoutingTag || `#AP-${(clientId || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'CLIENT'}`, 'wa_tag')}
-                            className="text-[10px] text-sky-400 hover:underline cursor-pointer"
-                          >
-                            {copiedKey === 'wa_tag' ? 'Copied' : 'Copy'}
-                          </button>
-                        </div>
+                    {/* Telegram Credentials Form Inputs */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-300 mb-1">
+                          Telegram Bot API Token <span className="text-red-400">*</span>
+                        </label>
+                        <input
+                          type="password"
+                          placeholder="e.g. 123456789:ABCdefGhIJKlmNoPQRsTUVwxyZ"
+                          value={telegramBotToken}
+                          onChange={(e) => setTelegramBotToken(e.target.value)}
+                          className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white font-mono placeholder-slate-600 focus:outline-none focus:border-sky-500"
+                        />
+                        <span className="text-[10px] text-slate-400 mt-0.5 block">
+                          From Telegram @BotFather after creating your bot.
+                        </span>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-300 mb-1">
+                          Telegram Chat ID / Group ID (Optional)
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="e.g. 123456789 or -1001234567890"
+                          value={telegramChatId}
+                          onChange={(e) => setTelegramChatId(e.target.value)}
+                          className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white font-mono placeholder-slate-600 focus:outline-none focus:border-sky-500"
+                        />
+                        <span className="text-[10px] text-slate-400 mt-0.5 block">
+                          Direct chat ID or group ID for automated test verification and bill alerts.
+                        </span>
                       </div>
                     </div>
                   </div>
@@ -2887,7 +2952,7 @@ export const PipelineSetupWizardModal: React.FC<PipelineSetupWizardModalProps> =
                       rows={4}
                       value={sampleText}
                       onChange={(e) => setSampleText(e.target.value)}
-                      placeholder="Paste raw text extracted from invoice, delivery note, bank SMS, or WhatsApp message here..."
+                      placeholder="Paste raw text extracted from invoice, delivery note, bank SMS, or Telegram message here..."
                       className="w-full bg-slate-900 border border-slate-800 rounded-xl p-3 text-xs text-white font-mono placeholder-slate-600 focus:outline-none focus:border-sky-500"
                     />
                   </div>
@@ -3005,7 +3070,7 @@ export const PipelineSetupWizardModal: React.FC<PipelineSetupWizardModalProps> =
                           </span>
                         </div>
                         <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
-                          Demonstrates how inbound bills forwarded via Email or WhatsApp are parsed, verified against master bank profiles, and calculated for Ghana GRA Withholding Tax before drafting in your accounting ERP.
+                          Demonstrates how inbound bills forwarded via Email or Telegram are parsed, verified against master bank profiles, and calculated for Ghana GRA Withholding Tax before drafting in your accounting ERP.
                         </p>
                       </div>
                     </div>
@@ -3313,7 +3378,7 @@ export const PipelineSetupWizardModal: React.FC<PipelineSetupWizardModalProps> =
                       <span>Autonomy Policy &amp; Proactive Watchdogs</span>
                     </h4>
                     <p className="text-[11px] text-slate-400 mt-0.5">
-                      Define how independently this agent executes ReAct accounting tools on heartbeat schedules and email/WhatsApp commands.
+                      Define how independently this agent executes ReAct accounting tools on heartbeat schedules and email/Telegram commands.
                     </p>
                   </div>
                 </div>

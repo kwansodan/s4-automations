@@ -312,7 +312,7 @@ def test_client_1_click_activate_stock_agent(client, test_setup):
     assert activated_gl["section"] == "GL"
     assert activated_gl["entity_type"] == "gl_journal"
     assert "@" in activated_gl["agent_email"]
-    assert activated_gl["whatsapp_routing_tag"] is not None
+    assert activated_gl["telegram_enabled"] is True
 
     # 2. Activate Financial Reporting & Disclosures Agent in 1 click
     res_fr = client.post(

@@ -204,7 +204,7 @@ export interface IngestionPipeline {
   name: string;
   section: AccountingSection;
   entity_type: AccountingEntityType;
-  source_type: 'google_drive' | 'onedrive' | 'email' | 'webhook' | 'manual' | 'whatsapp' | 'bank_feed';
+  source_type: 'google_drive' | 'onedrive' | 'email' | 'webhook' | 'manual' | 'telegram' | 'bank_feed';
   source_identifier: string;
   folder_id?: string;
   folderId?: string;
@@ -228,6 +228,9 @@ export interface IngestionPipeline {
     payment_terms_rule?: PaymentTermsRule;
     custom_due_days?: number;
     custom_terms_note?: string;
+    telegram_bot_token?: string;
+    telegram_chat_id?: string;
+    telegram_bot_username?: string;
     [key: string]: any;
   };
   default_account_code?: string;
@@ -254,12 +257,10 @@ export interface IngestionPipeline {
   watched_accounts?: string[];
   last_run_summary?: PipelineRunSummary;
   agent_email?: string;
-  whatsapp_enabled?: boolean;
-  whatsapp_mode?: 'platform_shared' | 'dedicated_meta' | 'dedicated_twilio';
-  whatsapp_phone_number?: string;
-  whatsapp_phone_number_id?: string;
-  whatsapp_routing_tag?: string;
-  whatsapp_webhook_url?: string;
+  telegram_enabled?: boolean;
+  telegram_bot_token?: string;
+  telegram_chat_id?: string;
+  telegram_bot_username?: string;
   email_webhook_url?: string;
   persona_instructions?: string;
   autonomy_level?: AgentAutonomyLevel;
@@ -801,7 +802,7 @@ export interface ClientKnowledgeEntry {
   rule_value: string;
   natural_language_rule: string;
   structured_data: Record<string, any>;
-  source: 'MANUAL' | 'ACCOUNTANT_ACTION' | 'EMAIL_INSTRUCTION' | 'WHATSAPP_INSTRUCTION' | 'AUTO_DISCOVERED' | string;
+  source: 'MANUAL' | 'ACCOUNTANT_ACTION' | 'EMAIL_INSTRUCTION' | 'TELEGRAM_INSTRUCTION' | 'AUTO_DISCOVERED' | string;
   confidence: number;
   is_active: boolean;
   usage_count: number;
@@ -829,7 +830,7 @@ export interface AgentMessageItem {
   id: number;
   client_id: string;
   agent_id: string;
-  channel: 'EMAIL' | 'WHATSAPP' | 'IN_APP' | string;
+  channel: 'EMAIL' | 'TELEGRAM' | 'IN_APP' | string;
   direction: 'INBOUND' | 'OUTBOUND' | string;
   sender_address: string;
   recipient_address: string;
@@ -852,22 +853,6 @@ export interface AgentMessageItem {
     [key: string]: any;
   };
   created_at?: string | null;
-}
-
-export interface TenantWhatsAppConfig {
-  client_id: string;
-  client_name: string;
-  whatsapp_mode: 'platform_shared' | 'dedicated_meta' | 'dedicated_twilio';
-  whatsapp_phone_number: string;
-  whatsapp_phone_number_id: string;
-  whatsapp_waba_id: string;
-  whatsapp_verify_token: string;
-  has_custom_access_token: boolean;
-  twilio_account_sid: string;
-  has_twilio_auth_token: boolean;
-  webhook_url: string;
-  global_webhook_url: string;
-  platform_shared_number: string;
 }
 
 export interface CloseChecklistItem {

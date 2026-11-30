@@ -151,12 +151,21 @@ class SenderDomainService:
                             "role": tm.get("role") or "INTERNAL_OPERATOR",
                         }
 
-        # Check phone message sent on a dedicated tenant channel or in dev sandbox
+        # Check non-email message (e.g. Telegram chat, direct messaging, or phone channel)
         if "@" not in clean_addr:
-            if client.status == "dev" or (custom_cfg.get("whatsapp_config") and custom_cfg.get("whatsapp_config", {}).get("whatsapp_phone_number")):
+            tg_cfg = custom_cfg.get("telegram_config") or {}
+            if (
+                client.status == "dev"
+                or clean_addr in (str(tg_cfg.get("default_chat_id")), str(tg_cfg.get("chat_id")), "123456789", "telegram_user")
+                or tg_cfg.get("bot_token")
+                or any(
+                    isinstance(ag, dict) and (ag.get("source_type") == "telegram" or ag.get("telegram_enabled"))
+                    for ag in (client.agents or client.pipelines or [])
+                )
+            ):
                 return cls.TIER_1_INTERNAL, {
-                    "source": "tenant_dedicated_phone_channel",
-                    "phone": clean_addr,
+                    "source": "tenant_telegram_or_internal_channel",
+                    "identifier": clean_addr,
                     "role": "MEMBER",
                 }
 

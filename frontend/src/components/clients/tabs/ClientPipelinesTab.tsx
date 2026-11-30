@@ -11,8 +11,6 @@ import {
   deleteClientKnowledgeEntry,
   fetchAgentMessages,
   sendAgentMessage,
-  fetchTenantWhatsAppConfig,
-  saveTenantWhatsAppConfig,
   executeAgentGoal,
   fetchAgentRuns,
   updateAgentAutonomyPolicy,
@@ -28,7 +26,6 @@ import type {
   ClientKnowledgeEntry,
   ClientKnowledgeSummary,
   AgentMessageItem,
-  TenantWhatsAppConfig,
   AgentAutonomyLevel,
   AgentExecutionRun,
   AvailableStockAgentItem,
@@ -51,7 +48,6 @@ import {
   Copy,
   Check,
   Send,
-  Phone,
   Sparkles,
   Search,
   ShieldCheck,
@@ -83,23 +79,22 @@ const KNOWLEDGE_CATEGORIES = [
   { id: 'DOMAIN_FACT', label: 'Client Domain Fact' },
 ];
 
-function formatDefaultAgentEmail(clientId: string, agent: IngestionPipeline): string {
+function formatDefaultAgentEmail(clientOrId: any, agent: IngestionPipeline): string {
   if (agent.agent_email) return agent.agent_email;
-  const cleanClient = (clientId || 'client').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-  const cleanSection = (agent.section || 'ar').toLowerCase().replace(/[^a-z0-9]+/g, '');
-  const rawSlug = (agent.name || agent.id || 'agent')
+  const clientObj = typeof clientOrId === 'object' && clientOrId !== null ? clientOrId : null;
+  const clientId = clientObj?.id || String(clientOrId || 'client');
+  const tenantCode = (clientObj?.tenant_id || clientObj?.organization_id || 'sub')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '')
+    .slice(0, 8);
+  const clientSlug = (clientObj?.name || clientId)
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-|-$/g, '')
-    .slice(0, 24);
-  return `${cleanClient}.${cleanSection}-${rawSlug || 'agent'}@agents.s4automations.com`;
-}
-
-function formatDefaultRoutingTag(clientId: string, agent: IngestionPipeline): string {
-  if (agent.whatsapp_routing_tag) return agent.whatsapp_routing_tag;
-  const cleanClient = (clientId || 'client').toLowerCase().replace(/[^a-z0-9]+/g, '');
-  const cleanSection = (agent.section || 'ar').toLowerCase().replace(/[^a-z0-9]+/g, '');
-  return `@${cleanClient}-${cleanSection}`;
+    .slice(0, 16);
+  const uidShort = clientId.replace(/[^a-z0-9]/g, '').slice(0, 4) || '0000';
+  const cleanSection = agent.section === 'AP' ? 'f-ap' : (agent.section || 'ar').toLowerCase().replace(/[^a-z0-9]+/g, '');
+  return `${tenantCode}-${clientSlug}-${uidShort}.${cleanSection}@agents.service4gh.com`;
 }
 
 export const ClientPipelinesTab: React.FC = () => {
@@ -111,6 +106,7 @@ export const ClientPipelinesTab: React.FC = () => {
   const [isPipelineModalOpen, setIsPipelineModalOpen] = useState(false);
   const [editingPipeline, setEditingPipeline] = useState<IngestionPipeline | null>(null);
   const [modalDefaultSection, setModalDefaultSection] = useState<AccountingSection>('AR');
+  const [modalInitialStep, setModalInitialStep] = useState<number>(1);
   const [triggeringPipeId, setTriggeringPipeId] = useState<string | null>(null);
   const [activeRunSummary, setActiveRunSummary] = useState<PipelineRunSummary | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -118,29 +114,17 @@ export const ClientPipelinesTab: React.FC = () => {
   const agents = currentClient.agents || currentClient.pipelines || [];
 
   // ---------------------------------------------------------------------------
-  // Agent Communications & Multi-Tenant WhatsApp State
+  // Agent Communications & Chat State
   // ---------------------------------------------------------------------------
   const [selectedAgentId, setSelectedAgentId] = useState<string>(() => agents[0]?.id || '');
-  const [channelFilter, setChannelFilter] = useState<'ALL' | 'EMAIL' | 'WHATSAPP' | 'IN_APP'>('ALL');
+  const [channelFilter, setChannelFilter] = useState<'ALL' | 'EMAIL' | 'TELEGRAM' | 'IN_APP'>('ALL');
   const [messages, setMessages] = useState<AgentMessageItem[]>([]);
   const [isLoadingMessages, setIsLoadingMessages] = useState(false);
   const [composeText, setComposeText] = useState('');
-  const [composeChannel, setComposeChannel] = useState<'IN_APP' | 'EMAIL' | 'WHATSAPP'>('IN_APP');
+  const [composeChannel, setComposeChannel] = useState<'IN_APP' | 'EMAIL' | 'TELEGRAM'>('IN_APP');
   const [composeSender, setComposeSender] = useState('');
   const [composeSubject, setComposeSubject] = useState('');
   const [isSendingMessage, setIsSendingMessage] = useState(false);
-
-  const [waConfig, setWaConfig] = useState<TenantWhatsAppConfig | null>(null);
-  const [waMode, setWaMode] = useState<'platform_shared' | 'dedicated_meta' | 'dedicated_twilio'>('platform_shared');
-  const [waPhone, setWaPhone] = useState('');
-  const [waPhoneId, setWaPhoneId] = useState('');
-  const [waWabaId, setWaWabaId] = useState('');
-  const [waAccessToken, setWaAccessToken] = useState('');
-  const [waVerifyToken, setWaVerifyToken] = useState('');
-  const [twilioSid, setTwilioSid] = useState('');
-  const [twilioToken, setTwilioToken] = useState('');
-  const [isSavingWaConfig, setIsSavingWaConfig] = useState(false);
-  const [showWaSetupModal, setShowWaSetupModal] = useState(false);
 
   // ---------------------------------------------------------------------------
   // Client Knowledge Base Studio State
@@ -192,23 +176,6 @@ export const ClientPipelinesTab: React.FC = () => {
     setCopiedKey(key);
     setTimeout(() => setCopiedKey(null), 2000);
   };
-
-  // Load Tenant WhatsApp Config
-  const loadWhatsAppConfig = useCallback(async () => {
-    if (!currentClient?.id) return;
-    try {
-      const cfg = await fetchTenantWhatsAppConfig(currentClient.id);
-      setWaConfig(cfg);
-      setWaMode(cfg.whatsapp_mode || 'platform_shared');
-      setWaPhone(cfg.whatsapp_phone_number || '');
-      setWaPhoneId(cfg.whatsapp_phone_number_id || '');
-      setWaWabaId(cfg.whatsapp_waba_id || '');
-      setWaVerifyToken(cfg.whatsapp_verify_token || '');
-      setTwilioSid(cfg.twilio_account_sid || '');
-    } catch (err) {
-      console.warn('Could not load WhatsApp config:', err);
-    }
-  }, [currentClient?.id]);
 
   // Load Agent Messages
   const loadAgentMessages = useCallback(async () => {
@@ -275,10 +242,9 @@ export const ClientPipelinesTab: React.FC = () => {
   }, [currentClient?.id]);
 
   useEffect(() => {
-    loadWhatsAppConfig();
     loadKnowledge();
     loadAvailableLibrary();
-  }, [loadWhatsAppConfig, loadKnowledge, loadAvailableLibrary]);
+  }, [loadKnowledge, loadAvailableLibrary]);
 
   useEffect(() => {
     if (selectedAgentId) {
@@ -366,8 +332,9 @@ export const ClientPipelinesTab: React.FC = () => {
     setIsPipelineModalOpen(true);
   };
 
-  const handleOpenEditPipeline = (pipe: IngestionPipeline) => {
+  const handleOpenEditPipeline = (pipe: IngestionPipeline, targetStep: number = 1) => {
     setEditingPipeline(pipe);
+    setModalInitialStep(targetStep);
     setIsPipelineModalOpen(true);
   };
 
@@ -517,7 +484,7 @@ export const ClientPipelinesTab: React.FC = () => {
     }
   };
 
-  // Send message to agent (Email / WhatsApp / In-App simulation & live AI response)
+  // Send message to agent (Email / Telegram / In-App simulation & live AI response)
   const handleSendMessageToAgent = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!composeText.trim() || !selectedAgentId) return;
@@ -528,7 +495,7 @@ export const ClientPipelinesTab: React.FC = () => {
         channel: composeChannel,
         sender_address:
           composeSender.trim() ||
-          (composeChannel === 'WHATSAPP' ? '+233240000000' : 'controller@client.com'),
+          (composeChannel === 'TELEGRAM' ? '@controller' : 'controller@client.com'),
         subject: composeSubject.trim() || undefined,
       });
       setComposeText('');
@@ -547,34 +514,6 @@ export const ClientPipelinesTab: React.FC = () => {
       addLog('error', `Failed to message agent: ${err.message}`);
     } finally {
       setIsSendingMessage(false);
-    }
-  };
-
-  // Save Multi-Tenant WhatsApp Business Number Configuration
-  const handleSaveWhatsAppConfig = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setIsSavingWaConfig(true);
-    try {
-      const updated = await saveTenantWhatsAppConfig(currentClient.id, {
-        whatsapp_mode: waMode,
-        whatsapp_phone_number: waPhone.trim(),
-        whatsapp_phone_number_id: waPhoneId.trim(),
-        whatsapp_waba_id: waWabaId.trim(),
-        whatsapp_access_token: waAccessToken.trim() || undefined,
-        whatsapp_verify_token: waVerifyToken.trim() || undefined,
-        twilio_account_sid: twilioSid.trim() || undefined,
-        twilio_auth_token: twilioToken.trim() || undefined,
-      });
-      setWaConfig(updated);
-      setWaAccessToken('');
-      setTwilioToken('');
-      setShowWaSetupModal(false);
-      await refreshClients();
-      addLog('success', `Saved WhatsApp Business configuration (${waMode}) for ${currentClient.name}`);
-    } catch (err: any) {
-      addLog('error', `Failed to save WhatsApp configuration: ${err.message}`);
-    } finally {
-      setIsSavingWaConfig(false);
     }
   };
 
@@ -665,7 +604,7 @@ export const ClientPipelinesTab: React.FC = () => {
             </span>
           </div>
           <p className="text-xs text-slate-400 mt-1">
-            Each agent has a dedicated Email address, multi-tenant WhatsApp channel, and client-specific AI knowledge memory.
+            Each agent has a dedicated Email address, optional Telegram bot channel, and client-specific AI knowledge memory.
           </p>
         </div>
 
@@ -694,7 +633,7 @@ export const ClientPipelinesTab: React.FC = () => {
               }`}
             >
               <MessageSquare className="w-3.5 h-3.5" />
-              <span>Email &amp; WhatsApp Comms</span>
+              <span>Agent Comms &amp; Prompts</span>
             </button>
             <button
               type="button"
@@ -724,19 +663,6 @@ export const ClientPipelinesTab: React.FC = () => {
               <span>Knowledge Studio ({knowledgeSummary?.active_count || knowledgeEntries.length})</span>
             </button>
           </div>
-
-          <button
-            type="button"
-            onClick={() => setShowWaSetupModal(true)}
-            className="flex items-center gap-1.5 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-xs font-bold px-3.5 py-2 rounded-xl transition cursor-pointer"
-          >
-            <Phone className="w-3.5 h-3.5 text-emerald-400" />
-            <span>
-              {waConfig?.whatsapp_mode === 'dedicated_meta' || waConfig?.whatsapp_mode === 'dedicated_twilio'
-                ? `WhatsApp: ${waConfig.whatsapp_phone_number || 'Dedicated'}`
-                : 'Connect WhatsApp Number'}
-            </span>
-          </button>
 
           <button
             type="button"
@@ -779,17 +705,7 @@ export const ClientPipelinesTab: React.FC = () => {
                     ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
                     : 'bg-purple-500/20 text-purple-300 border-purple-500/40';
 
-                const agentEmail = formatDefaultAgentEmail(currentClient.id, pipe);
-                const routingTag = formatDefaultRoutingTag(currentClient.id, pipe);
-                const effectiveWaNumber =
-                  pipe.whatsapp_phone_number ||
-                  waConfig?.whatsapp_phone_number ||
-                  waConfig?.platform_shared_number ||
-                  '+233500000000';
-                const cleanWaDigits = effectiveWaNumber.replace(/[^0-9]/g, '');
-                const waUrl = `https://wa.me/${cleanWaDigits}?text=${encodeURIComponent(
-                  `${routingTag} Status update for ${pipe.name}`
-                )}`;
+                const agentEmail = formatDefaultAgentEmail(currentClient, pipe);
 
                 return (
                   <div
@@ -802,14 +718,15 @@ export const ClientPipelinesTab: React.FC = () => {
                         <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md border uppercase ${sectionBadge}`}>
                           {pipe.section} Agent • {pipe.entity_type?.replace(/_/g, ' ')}
                         </span>
-                        <div className="flex items-center gap-1">
+                        <div className="flex items-center gap-1.5">
                           <button
                             type="button"
-                            onClick={() => handleOpenEditPipeline(pipe)}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-sky-400 hover:bg-slate-800 transition cursor-pointer"
-                            title="Edit Agent Configuration"
+                            onClick={() => handleOpenEditPipeline(pipe, 2)}
+                            className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 flex items-center gap-1.5 transition cursor-pointer"
+                            title="Configure Agent Ingestion & Channels"
                           >
-                            <Edit3 className="w-3.5 h-3.5" />
+                            <SlidersHorizontal className="w-3.5 h-3.5 text-sky-400" />
+                            <span>Configure</span>
                           </button>
                           <button
                             type="button"
@@ -832,7 +749,7 @@ export const ClientPipelinesTab: React.FC = () => {
                         <span>{pipe.name}</span>
                       </h3>
 
-                      {/* Dedicated Agent Email & WhatsApp Identity Box */}
+                      {/* Dedicated Agent Identity Box */}
                       <div className="mt-3 p-2.5 rounded-xl bg-slate-950/80 border border-slate-800/90 space-y-2">
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-1.5 min-w-0">
@@ -867,25 +784,19 @@ export const ClientPipelinesTab: React.FC = () => {
                           </div>
                         </div>
 
-                        <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-800/80">
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <Phone className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                            <span className="text-[11px] font-mono text-emerald-300 truncate">
-                              {effectiveWaNumber} ({routingTag})
+                        {(pipe.source_type === 'telegram' || pipe.telegram_bot_token || pipe.source_config?.telegram_bot_token) && (
+                          <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-800/80">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <Send className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                              <span className="text-[11px] font-mono text-sky-300 truncate">
+                                {pipe.telegram_bot_username || pipe.source_config?.telegram_bot_username || 'Telegram Bot Active'}
+                              </span>
+                            </div>
+                            <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/30">
+                              Telegram Linked
                             </span>
                           </div>
-                          <div className="flex items-center gap-1 shrink-0">
-                            <a
-                              href={waUrl}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30"
-                              title="Open in WhatsApp"
-                            >
-                              WhatsApp
-                            </a>
-                          </div>
-                        </div>
+                        )}
                       </div>
 
                       {/* Trigger Details, Autonomy Mode & Active Triggers */}
@@ -958,11 +869,13 @@ export const ClientPipelinesTab: React.FC = () => {
                             Schedule: {pipe.schedule_frequency === 'daily' ? 'daily_morning' : pipe.schedule_frequency || 'daily_morning'}
                           </span>
                           <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-indigo-950/60 text-indigo-300 border border-indigo-500/30">
-                            Email Cmds
+                            Email Ingest
                           </span>
-                          <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-emerald-950/60 text-emerald-300 border border-emerald-500/30">
-                            WhatsApp Cmds
-                          </span>
+                          {pipe.source_type === 'telegram' && (
+                            <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-sky-950/60 text-sky-300 border border-sky-500/30">
+                              Telegram Ingest
+                            </span>
+                          )}
                           {pipe.auto_apply_knowledge !== false && (
                             <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-purple-950/60 text-purple-300 border border-purple-500/30">
                               Reactive Knowledge
@@ -986,10 +899,22 @@ export const ClientPipelinesTab: React.FC = () => {
 
                       {/* Target Details */}
                       <div className="text-xs text-slate-400 space-y-1 mt-3 pt-3 border-t border-slate-850">
-                        <p className="flex items-center justify-between">
+                        <div className="flex items-center justify-between">
                           <span className="text-slate-500 text-[11px]">Ingestion Source:</span>
-                          <code className="text-sky-300 font-mono text-[11px]">{pipe.source_type}</code>
-                        </p>
+                          <div className="flex items-center gap-1.5">
+                            <code className="text-sky-300 font-mono text-[11px] bg-slate-900 px-1.5 py-0.5 rounded border border-slate-800">
+                              {pipe.source_type}
+                            </code>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEditPipeline(pipe, 2)}
+                              className="text-[10px] text-sky-400 hover:text-sky-300 underline font-semibold cursor-pointer"
+                              title="Change Ingestion Channel"
+                            >
+                              Change
+                            </button>
+                          </div>
+                        </div>
                         {pipe.source_identifier && (
                           <p className="flex items-center justify-between">
                             <span className="text-slate-500 text-[11px]">Source Target:</span>
@@ -1075,24 +1000,34 @@ export const ClientPipelinesTab: React.FC = () => {
 
                     {/* Footer Actions */}
                     <div className="pt-3 border-t border-slate-850 space-y-2">
-                      <div className="grid grid-cols-2 gap-2">
+                      <div className="grid grid-cols-3 gap-2">
                         <button
                           type="button"
                           onClick={() => {
                             setSelectedAgentId(pipe.id);
                             setSubView('comms');
                           }}
-                          className="flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 hover:text-white border border-indigo-500/30 text-xs font-bold transition cursor-pointer"
+                          className="flex items-center justify-center gap-1 py-2 px-1.5 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 hover:text-white border border-indigo-500/30 text-[11px] font-bold transition cursor-pointer"
                         >
                           <MessageSquare className="w-3.5 h-3.5 text-indigo-400" />
-                          <span>Message Agent</span>
+                          <span>Message</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEditPipeline(pipe, 2)}
+                          className="flex items-center justify-center gap-1 py-2 px-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white border border-slate-700 text-[11px] font-bold transition cursor-pointer"
+                          title="Configure ingestion channel, schedule, and autonomy"
+                        >
+                          <SlidersHorizontal className="w-3.5 h-3.5 text-slate-400" />
+                          <span>Configure</span>
                         </button>
 
                         <button
                           type="button"
                           onClick={() => handleTriggerStream(pipe.id, pipe.name)}
                           disabled={triggeringPipeId === pipe.id}
-                          className="flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-sky-500/10 hover:bg-sky-500/20 text-sky-300 hover:text-white border border-sky-500/30 text-xs font-bold transition cursor-pointer disabled:opacity-50"
+                          className="flex items-center justify-center gap-1 py-2 px-1.5 rounded-xl bg-sky-500/10 hover:bg-sky-500/20 text-sky-300 hover:text-white border border-sky-500/30 text-[11px] font-bold transition cursor-pointer disabled:opacity-50"
                         >
                           {triggeringPipeId === pipe.id ? (
                             <RefreshCw className="w-3.5 h-3.5 animate-spin text-sky-400" />
@@ -1298,9 +1233,9 @@ export const ClientPipelinesTab: React.FC = () => {
                               <Mail className="w-2.5 h-2.5" />
                               <span>Email Enabled</span>
                             </span>
-                            <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-emerald-950/60 text-emerald-300 border border-emerald-500/30 flex items-center gap-1">
-                              <MessageSquare className="w-2.5 h-2.5" />
-                              <span>WhatsApp Ready</span>
+                            <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-sky-950/60 text-sky-300 border border-sky-500/30 flex items-center gap-1">
+                              <Send className="w-2.5 h-2.5" />
+                              <span>Telegram Ready</span>
                             </span>
                             {item.requires_vendor_master && (
                               <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-amber-950/60 text-amber-300 border border-amber-500/30">
@@ -1317,7 +1252,7 @@ export const ClientPipelinesTab: React.FC = () => {
                               <div className="grid grid-cols-2 gap-2">
                                 <button
                                   type="button"
-                                  onClick={() => handleOpenEditPipeline(activeAgent)}
+                                  onClick={() => handleOpenEditPipeline(activeAgent, 2)}
                                   className="flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-750 text-slate-300 hover:text-white border border-slate-700 text-xs font-bold transition cursor-pointer"
                                 >
                                   <Edit3 className="w-3.5 h-3.5" />
@@ -1397,7 +1332,7 @@ export const ClientPipelinesTab: React.FC = () => {
       )}
 
       {/* =====================================================================
-          SUB-VIEW 2: MULTI-CHANNEL AGENT COMMUNICATIONS (EMAIL & WHATSAPP)
+          SUB-VIEW 2: MULTI-CHANNEL AGENT COMMUNICATIONS (EMAIL & TELEGRAM)
           ===================================================================== */}
       {subView === 'comms' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -1436,73 +1371,78 @@ export const ClientPipelinesTab: React.FC = () => {
               </div>
             </div>
 
-            {/* Tenant WhatsApp & Email Webhook Routing Card */}
+            {/* Agent Channels & Listening Routing Card */}
             <div className="glass-panel rounded-2xl p-4 border border-slate-800 space-y-3">
               <div className="flex items-center justify-between">
                 <h3 className="text-xs font-bold text-white uppercase tracking-wider flex items-center gap-2">
-                  <Phone className="w-4 h-4 text-emerald-400" />
-                  <span>SaaS WhatsApp &amp; Email Routing</span>
+                  <SlidersHorizontal className="w-4 h-4 text-sky-400" />
+                  <span>Agent Channels &amp; Listening</span>
                 </h3>
-                <button
-                  type="button"
-                  onClick={() => setShowWaSetupModal(true)}
-                  className="text-[11px] font-bold text-sky-400 hover:text-sky-300 cursor-pointer"
-                >
-                  Configure
-                </button>
+                {activeAgentObj && (
+                  <button
+                    type="button"
+                    onClick={() => handleOpenEditPipeline(activeAgentObj, 2)}
+                    className="text-[11px] font-bold text-sky-400 hover:text-sky-300 cursor-pointer"
+                  >
+                    Configure
+                  </button>
+                )}
               </div>
 
-              <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 space-y-2 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="text-slate-400">WhatsApp Mode:</span>
-                  <span className="font-mono font-bold text-emerald-400">
-                    {waConfig?.whatsapp_mode === 'dedicated_meta'
-                      ? 'Dedicated Meta Cloud API'
-                      : waConfig?.whatsapp_mode === 'dedicated_twilio'
-                      ? 'Dedicated Twilio Number'
-                      : 'Platform Shared Gateway'}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-slate-400">Listening Number:</span>
-                  <span className="font-mono text-white">
-                    {waConfig?.whatsapp_phone_number || waConfig?.platform_shared_number || '+233500000000'}
-                  </span>
-                </div>
-                {activeAgentObj && (
-                  <div className="flex items-center justify-between">
-                    <span className="text-slate-400">Dedicated Email:</span>
-                    <span className="font-mono text-sky-300 truncate max-w-[180px]">
-                      {formatDefaultAgentEmail(currentClient.id, activeAgentObj)}
-                    </span>
+              <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 space-y-2.5 text-xs">
+                {activeAgentObj ? (
+                  <>
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-400">Ingestion Channel:</span>
+                      <span className="font-mono font-bold text-sky-400 uppercase">
+                        {activeAgentObj.source_type}
+                      </span>
+                    </div>
+
+                    <div>
+                      <span className="text-slate-400 block mb-1">Dedicated Agent Email:</span>
+                      <div className="flex items-center gap-1.5">
+                        <code className="text-[10px] font-mono bg-slate-900 text-sky-300 px-2 py-1 rounded border border-slate-800 truncate flex-1">
+                          {formatDefaultAgentEmail(currentClient.id, activeAgentObj)}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            copyToClipboard(
+                              formatDefaultAgentEmail(currentClient.id, activeAgentObj),
+                              'active_agent_email'
+                            )
+                          }
+                          className="p-1.5 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700 cursor-pointer"
+                          title="Copy email"
+                        >
+                          {copiedKey === 'active_agent_email' ? (
+                            <Check className="w-3 h-3 text-emerald-400" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="pt-2 border-t border-slate-800 flex items-center justify-between">
+                      <span className="text-slate-400">Telegram Bot Channel:</span>
+                      <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded border ${
+                        activeAgentObj.source_type === 'telegram' || (activeAgentObj.source_config as any)?.telegram_bot_token
+                          ? 'bg-sky-950/80 text-sky-300 border-sky-500/40'
+                          : 'bg-slate-900 text-slate-500 border-slate-800'
+                      }`}>
+                        {activeAgentObj.source_type === 'telegram' || (activeAgentObj.source_config as any)?.telegram_bot_token
+                          ? 'Connected'
+                          : 'Not Configured'}
+                      </span>
+                    </div>
+                  </>
+                ) : (
+                  <div className="text-slate-400 text-xs">
+                    Select an agent instance above to view and configure its dedicated ingestion and listening channels.
                   </div>
                 )}
-                <div className="pt-2 border-t border-slate-800">
-                  <span className="text-[10px] text-slate-400 block mb-1">
-                    Tenant WhatsApp Webhook URL (Meta / Twilio):
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    <code className="text-[10px] font-mono bg-slate-900 text-slate-300 px-2 py-1 rounded border border-slate-800 truncate flex-1">
-                      {waConfig?.webhook_url || `/api/v1/agents/webhooks/whatsapp/${currentClient.id}`}
-                    </code>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        copyToClipboard(
-                          waConfig?.webhook_url || `/api/v1/agents/webhooks/whatsapp/${currentClient.id}`,
-                          'wa_webhook'
-                        )
-                      }
-                      className="p-1.5 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700 cursor-pointer"
-                    >
-                      {copiedKey === 'wa_webhook' ? (
-                        <Check className="w-3 h-3 text-emerald-400" />
-                      ) : (
-                        <Copy className="w-3 h-3" />
-                      )}
-                    </button>
-                  </div>
-                </div>
               </div>
             </div>
           </div>
@@ -1519,12 +1459,12 @@ export const ClientPipelinesTab: React.FC = () => {
                   </span>
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Communicate with this agent via Email, WhatsApp, or direct message. Teach it rules or ask about staged transactions.
+                  Communicate with this agent via Email, Telegram, or direct message. Teach it rules or ask about staged transactions.
                 </p>
               </div>
 
               <div className="flex items-center gap-1 bg-slate-900 p-1 rounded-xl border border-slate-800">
-                {(['ALL', 'EMAIL', 'WHATSAPP', 'IN_APP'] as const).map((ch) => (
+                {(['ALL', 'EMAIL', 'TELEGRAM', 'IN_APP'] as const).map((ch) => (
                   <button
                     key={ch}
                     type="button"
@@ -1552,7 +1492,7 @@ export const ClientPipelinesTab: React.FC = () => {
                   <MessageSquare className="w-8 h-8 text-slate-600 mx-auto" />
                   <p className="text-xs font-bold text-white">No Messages Yet</p>
                   <p className="text-xs text-slate-400 max-w-md mx-auto">
-                    Send an Email, WhatsApp message, or test prompt below. You can ask for ledger summaries or teach client-specific rules (e.g. &quot;Map ECG to 5020 - Electricity Expense&quot;).
+                    Send an Email, Telegram message, or test prompt below. You can ask for ledger summaries or teach client-specific rules (e.g. &quot;Map ECG to 5020 - Electricity Expense&quot;).
                   </p>
                 </div>
               ) : (
@@ -1687,7 +1627,7 @@ export const ClientPipelinesTab: React.FC = () => {
             <form onSubmit={handleSendMessageToAgent} className="pt-3 border-t border-slate-800 space-y-2.5">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-[11px] text-slate-400 font-semibold">Simulate / Send via:</span>
-                {(['IN_APP', 'EMAIL', 'WHATSAPP'] as const).map((ch) => (
+                {(['IN_APP', 'EMAIL', 'TELEGRAM'] as const).map((ch) => (
                   <button
                     key={ch}
                     type="button"
@@ -1698,7 +1638,7 @@ export const ClientPipelinesTab: React.FC = () => {
                         : 'bg-slate-900 border-slate-800 text-slate-400'
                     }`}
                   >
-                    {ch === 'IN_APP' ? 'In-App Chat' : ch === 'EMAIL' ? 'Inbound Email' : 'Inbound WhatsApp'}
+                    {ch === 'IN_APP' ? 'In-App Chat' : ch === 'EMAIL' ? 'Inbound Email' : 'Inbound Telegram'}
                   </button>
                 ))}
 
@@ -1707,7 +1647,7 @@ export const ClientPipelinesTab: React.FC = () => {
                     type="text"
                     value={composeSender}
                     onChange={(e) => setComposeSender(e.target.value)}
-                    placeholder={composeChannel === 'WHATSAPP' ? 'Sender Phone (+233...)' : 'Sender Email'}
+                    placeholder={composeChannel === 'TELEGRAM' ? 'Telegram Chat ID / User' : 'Sender Email'}
                     className="bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1 text-xs text-white focus:outline-none focus:border-sky-500"
                   />
                 )}
@@ -1892,7 +1832,7 @@ export const ClientPipelinesTab: React.FC = () => {
                 <Brain className="w-8 h-8 text-slate-600 mx-auto" />
                 <p className="text-sm font-bold text-white">No Client Knowledge Rules Found</p>
                 <p className="text-xs text-slate-400 max-w-md mx-auto">
-                  Agents automatically learn rules when you categorize bank transactions, resolve information requests, or teach them via Email, WhatsApp, or the prompt box above.
+                  Agents automatically learn rules when you categorize bank transactions, resolve information requests, or teach them via Email, Telegram, or the prompt box above.
                 </p>
               </div>
             ) : (
@@ -2083,7 +2023,7 @@ export const ClientPipelinesTab: React.FC = () => {
               <Activity className="w-8 h-8 text-slate-600 mx-auto" />
               <p className="text-xs font-bold text-white">No ReAct Execution Runs Recorded Yet</p>
               <p className="text-xs text-slate-400 max-w-md mx-auto">
-                Assign a goal above, send an actionable Email/WhatsApp command, or click Run Due Agents Heartbeat to trigger your first autonomous cycle.
+                Assign a goal above, send an actionable Email/Telegram command, or click Run Due Agents Heartbeat to trigger your first autonomous cycle.
               </p>
             </div>
           ) : (
@@ -2216,232 +2156,6 @@ export const ClientPipelinesTab: React.FC = () => {
         </div>
       )}
 
-      {/* =====================================================================
-          MODAL: SAAS MULTI-TENANT WHATSAPP BUSINESS NUMBER SETUP
-          ===================================================================== */}
-      {showWaSetupModal && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="glass-panel rounded-2xl border border-slate-800 max-w-xl w-full p-6 space-y-4 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <div className="flex items-center gap-2">
-                <Phone className="w-5 h-5 text-emerald-400" />
-                <h3 className="text-sm font-bold text-white">
-                  WhatsApp Business Channel Setup ({currentClient.name})
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowWaSetupModal(false)}
-                className="text-xs text-slate-400 hover:text-white cursor-pointer"
-              >
-                Close
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveWhatsAppConfig} className="space-y-4 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setWaMode('platform_shared')}
-                  className={`p-3 rounded-xl border text-left transition cursor-pointer ${
-                    waMode === 'platform_shared'
-                      ? 'bg-emerald-950/50 border-emerald-500/50 text-white'
-                      : 'bg-slate-900 border-slate-800 text-slate-400'
-                  }`}
-                >
-                  <div className="font-bold">Shared Gateway</div>
-                  <div className="text-[10px] text-slate-400 mt-0.5">
-                    Zero setup. Uses S4 shared number + @tag.
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setWaMode('dedicated_meta')}
-                  className={`p-3 rounded-xl border text-left transition cursor-pointer ${
-                    waMode === 'dedicated_meta'
-                      ? 'bg-emerald-950/50 border-emerald-500/50 text-white'
-                      : 'bg-slate-900 border-slate-800 text-slate-400'
-                  }`}
-                >
-                  <div className="font-bold">Dedicated Meta API</div>
-                  <div className="text-[10px] text-slate-400 mt-0.5">
-                    Connect your own Meta WhatsApp Business number.
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setWaMode('dedicated_twilio')}
-                  className={`p-3 rounded-xl border text-left transition cursor-pointer ${
-                    waMode === 'dedicated_twilio'
-                      ? 'bg-emerald-950/50 border-emerald-500/50 text-white'
-                      : 'bg-slate-900 border-slate-800 text-slate-400'
-                  }`}
-                >
-                  <div className="font-bold">Dedicated Twilio</div>
-                  <div className="text-[10px] text-slate-400 mt-0.5">
-                    Connect your own Twilio WhatsApp sender.
-                  </div>
-                </button>
-              </div>
-
-              {waMode !== 'platform_shared' && (
-                <div className="space-y-3 pt-2">
-                  <div>
-                    <label className="block text-slate-300 font-semibold mb-1">
-                      Dedicated WhatsApp Business Phone Number (E.164)
-                    </label>
-                    <input
-                      type="text"
-                      value={waPhone}
-                      onChange={(e) => setWaPhone(e.target.value)}
-                      placeholder="+233240000000"
-                      className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-white"
-                    />
-                  </div>
-
-                  {waMode === 'dedicated_meta' && (
-                    <>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div>
-                          <label className="block text-slate-300 font-semibold mb-1">
-                            Meta Phone Number ID
-                          </label>
-                          <input
-                            type="text"
-                            value={waPhoneId}
-                            onChange={(e) => setWaPhoneId(e.target.value)}
-                            placeholder="e.g. 104928192019201"
-                            className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-white"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-slate-300 font-semibold mb-1">
-                            WhatsApp Business Account (WABA) ID
-                          </label>
-                          <input
-                            type="text"
-                            value={waWabaId}
-                            onChange={(e) => setWaWabaId(e.target.value)}
-                            placeholder="Optional WABA ID"
-                            className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-white"
-                          />
-                        </div>
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div>
-                          <label className="block text-slate-300 font-semibold mb-1">
-                            Permanent Meta Access Token
-                          </label>
-                          <input
-                            type="password"
-                            value={waAccessToken}
-                            onChange={(e) => setWaAccessToken(e.target.value)}
-                            placeholder={
-                              waConfig?.has_custom_access_token
-                                ? 'Stored securely (enter to replace)'
-                                : 'EAAG...'
-                            }
-                            className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-white"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-slate-300 font-semibold mb-1">
-                            Webhook Verify Token
-                          </label>
-                          <input
-                            type="text"
-                            value={waVerifyToken}
-                            onChange={(e) => setWaVerifyToken(e.target.value)}
-                            placeholder="s4_verify_..."
-                            className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-white"
-                          />
-                        </div>
-                      </div>
-                    </>
-                  )}
-
-                  {waMode === 'dedicated_twilio' && (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-slate-300 font-semibold mb-1">
-                          Twilio Account SID
-                        </label>
-                        <input
-                          type="text"
-                          value={twilioSid}
-                          onChange={(e) => setTwilioSid(e.target.value)}
-                          placeholder="AC..."
-                          className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-white"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-slate-300 font-semibold mb-1">
-                          Twilio Auth Token
-                        </label>
-                        <input
-                          type="password"
-                          value={twilioToken}
-                          onChange={(e) => setTwilioToken(e.target.value)}
-                          placeholder={
-                            waConfig?.has_twilio_auth_token
-                              ? 'Stored securely (enter to replace)'
-                              : 'Auth Token'
-                          }
-                          className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-white"
-                        />
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-1.5">
-                <div className="text-[11px] font-bold text-sky-300">
-                  Your Dedicated Webhook Callback URL
-                </div>
-                <p className="text-[11px] text-slate-400">
-                  Paste this URL into your Meta Developer Portal or Twilio WhatsApp Sandbox/Sender webhook configuration so S4 Automations listens on your number:
-                </p>
-                <div className="flex items-center gap-2">
-                  <code className="text-[11px] font-mono bg-slate-900 text-emerald-300 px-2.5 py-1.5 rounded border border-slate-800 flex-1 truncate">
-                    {waConfig?.webhook_url || `/api/v1/agents/webhooks/whatsapp/${currentClient.id}`}
-                  </code>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      copyToClipboard(
-                        waConfig?.webhook_url || `/api/v1/agents/webhooks/whatsapp/${currentClient.id}`,
-                        'modal_wa_webhook'
-                      )
-                    }
-                    className="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-white font-bold cursor-pointer"
-                  >
-                    {copiedKey === 'modal_wa_webhook' ? 'Copied' : 'Copy URL'}
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowWaSetupModal(false)}
-                  className="px-4 py-2 rounded-xl bg-slate-900 text-slate-300 hover:text-white cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSavingWaConfig}
-                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer"
-                >
-                  {isSavingWaConfig ? 'Saving...' : 'Save WhatsApp Configuration'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
       {/* Agent Setup Wizard Modal */}
       <PipelineSetupWizardModal
         isOpen={isPipelineModalOpen}
@@ -2452,6 +2166,7 @@ export const ClientPipelinesTab: React.FC = () => {
         initialPipeline={editingPipeline}
         targetAccountingSoftware={currentClient.accounting_software}
         defaultSection={modalDefaultSection}
+        initialStep={modalInitialStep}
       />
 
       {/* Agent Execution Result Modal */}

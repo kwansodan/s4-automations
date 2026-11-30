@@ -86,7 +86,7 @@ def test_client_agents_crud_and_pipeline_parity(client, sample_agent_client):
     agents = res.json()
     assert len(agents) == 2
     assert "@" in agents[0]["agent_email"]
-    assert agents[0]["whatsapp_routing_tag"].startswith("@")
+    assert agents[0]["telegram_enabled"] is True
 
     # 2. POST /api/v1/clients/{cid}/agents adds a new AP agent and syncs with /pipelines
     new_agent = {
@@ -157,89 +157,45 @@ def test_dedicated_agent_email_webhook_and_conversational_teaching(client, sampl
     assert msg_data["messages"][1]["direction"] == "OUTBOUND"
 
 
-def test_saas_multi_tenant_whatsapp_config_and_webhooks(client, sample_agent_client):
+def test_telegram_channel_probing_and_messaging(client, sample_agent_client):
     cid = sample_agent_client
 
-    # 1. Configure tenant's dedicated WhatsApp Business number (Meta Cloud API mode)
-    put_res = client.put(
-        f"/api/v1/agents/{cid}/whatsapp-config",
+    # 1. Probe Telegram channel connection
+    probe_res = client.post(
+        "/api/v1/clients/probe-external",
         json={
-            "whatsapp_mode": "dedicated_meta",
-            "whatsapp_phone_number": "+233249998877",
-            "whatsapp_phone_number_id": "meta_phone_id_998877",
-            "whatsapp_waba_id": "waba_12345",
-            "whatsapp_verify_token": "custom_tenant_verify_token",
-            "whatsapp_access_token": "EAAG_TEST_TOKEN",
+            "source_type": "telegram",
+            "source_config": {
+                "telegram_bot_token": "mock_bot_token_123",
+                "telegram_chat_id": "123456789",
+            },
         },
     )
-    assert put_res.status_code == 200
-    cfg = put_res.json()
-    assert cfg["whatsapp_mode"] == "dedicated_meta"
-    assert cfg["whatsapp_phone_number"] == "+233249998877"
-    assert cfg["whatsapp_phone_number_id"] == "meta_phone_id_998877"
-    assert cfg["has_custom_access_token"] is True
-    assert f"/api/v1/agents/webhooks/whatsapp/{cid}" in cfg["webhook_url"]
+    assert probe_res.status_code == 200
+    pdata = probe_res.json()
+    assert pdata["success"] is True
+    assert pdata["source_type"] == "telegram"
+    tg_check = next((c for c in pdata["checks"] if c["target"] == "Telegram Bot API Channel"), None)
+    assert tg_check is not None
+    assert tg_check["status"] == "PASS"
 
-    # 2. Verify Meta GET webhook handshake on the tenant-specific callback URL
-    verify_res = client.get(
-        f"/api/v1/agents/webhooks/whatsapp/{cid}",
-        params={
-            "hub.mode": "subscribe",
-            "hub.verify_token": "custom_tenant_verify_token",
-            "hub.challenge": "987654321",
+    # 2. Simulate sending an inbound Telegram message to the agent
+    agents = client.get(f"/api/v1/clients/{cid}/agents").json()
+    ar_agent = next(a for a in agents if a["section"] == "AR")
+    msg_res = client.post(
+        f"/api/v1/agents/{cid}/{ar_agent['id']}/message",
+        json={
+            "channel": "TELEGRAM",
+            "message": "Map ECG to 5020 - Electricity & Water Expense",
+            "sender_address": "123456789",
         },
     )
-    assert verify_res.status_code == 200
-    assert verify_res.text == "987654321"
-
-    # 3. Simulate an inbound Meta WhatsApp Cloud API payload to the global webhook
-    # routed automatically by phone_number_id ("meta_phone_id_998877")
-    meta_payload = {
-        "object": "whatsapp_business_account",
-        "entry": [
-            {
-                "id": "waba_12345",
-                "changes": [
-                    {
-                        "field": "messages",
-                        "value": {
-                            "messaging_product": "whatsapp",
-                            "metadata": {
-                                "display_phone_number": "233249998877",
-                                "phone_number_id": "meta_phone_id_998877",
-                            },
-                            "contacts": [
-                                {
-                                    "profile": {"name": "Kwame Mensah"},
-                                    "wa_id": "233201112233",
-                                }
-                            ],
-                            "messages": [
-                                {
-                                    "from": "233201112233",
-                                    "id": "wamid.test123",
-                                    "timestamp": "1700000000",
-                                    "type": "text",
-                                    "text": {
-                                        "body": "Map ECG to 5020 - Electricity & Water Expense"
-                                    },
-                                }
-                            ],
-                        },
-                    }
-                ],
-            }
-        ],
-    }
-    wa_res = client.post("/api/v1/agents/webhooks/whatsapp", json=meta_payload)
-    assert wa_res.status_code == 200
-    wa_data = wa_res.json()
-    assert wa_data["status"] == "PROCESSED"
-    assert wa_data["processed_count"] == 1
-    result_item = wa_data["results"][0]
-    assert result_item["client_id"] == cid
-    assert len(result_item["learned_rules"]) >= 1
-    assert result_item["learned_rules"][0]["category"] == "COA_MAPPING_RULE"
+    assert msg_res.status_code == 200
+    msg_data = msg_res.json()
+    assert msg_data["success"] is True
+    assert msg_data["channel"] == "TELEGRAM"
+    assert len(msg_data["learned_rules"]) >= 1
+    assert msg_data["learned_rules"][0]["category"] == "COA_MAPPING_RULE"
 
 
 def test_knowledge_studio_and_implicit_learning_from_bank_categorization(client, sample_agent_client):

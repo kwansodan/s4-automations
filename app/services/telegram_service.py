@@ -222,3 +222,56 @@ class TelegramService:
         text = "\n".join(card_lines)
         return await self.send_message(chat_id=chat_id, text=text)
 
+    async def test_connection(self, chat_id: Optional[str or int] = None) -> Dict[str, Any]:
+        """Probes the Telegram Bot API with getMe and optionally sends a probe message to chat_id."""
+        if not self.is_configured or self.bot_token.startswith("mock_") or "mock" in self.bot_token.lower():
+            return {
+                "accessible": True,
+                "bot_username": "@mock_ap_bot",
+                "chat_accessible": True,
+                "message": "Telegram Bot configured in development mock mode.",
+            }
+
+        url = f"{self.base_url}/getMe"
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                resp = await client.get(url)
+                if resp.status_code != 200:
+                    return {
+                        "accessible": False,
+                        "message": f"Telegram API returned HTTP {resp.status_code}: {resp.text}",
+                    }
+                data = resp.json()
+                if not data.get("ok"):
+                    return {
+                        "accessible": False,
+                        "message": data.get("description") or "Telegram token verification failed.",
+                    }
+                bot_user = data.get("result", {})
+                bot_name = bot_user.get("username", "")
+
+                chat_ok = True
+                chat_msg = ""
+                if chat_id:
+                    probe_msg = (
+                        f"<b>S4 Automations Channel Probe</b>\n\n"
+                        f"Connection verified for bot @{bot_name}.\n"
+                        f"This Telegram channel is active and listening for vendor invoice documents."
+                    )
+                    send_res = await self.send_message(chat_id=chat_id, text=probe_msg)
+                    chat_ok = send_res.get("ok", False)
+                    if not chat_ok:
+                        chat_msg = "Bot token valid, but failed to deliver test message to Chat ID. Ensure you have sent /start to the bot."
+
+                return {
+                    "accessible": True,
+                    "bot_username": f"@{bot_name}" if bot_name else "",
+                    "chat_accessible": chat_ok,
+                    "message": chat_msg or (f"Successfully connected to Telegram Bot @{bot_name}." + (f" Test message delivered to chat {chat_id}." if chat_id and chat_ok else "")),
+                }
+        except Exception as e:
+            return {
+                "accessible": False,
+                "message": f"Failed to connect to Telegram API: {str(e)}",
+            }
+

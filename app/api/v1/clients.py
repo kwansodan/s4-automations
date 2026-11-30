@@ -186,6 +186,25 @@ async def probe_external_connection(payload: ExternalProbePayload) -> Dict[str, 
             "message": f"Inbound mail server alias active and ready to receive PDF attachments at {email_addr}.",
         })
 
+    elif payload.source_type == "telegram":
+        cfg = payload.source_config or {}
+        bot_token = cfg.get("telegram_bot_token")
+        chat_id = cfg.get("telegram_chat_id")
+        from app.services.telegram_service import TelegramService
+        tg = TelegramService(bot_token=bot_token)
+        probe = await tg.test_connection(chat_id=chat_id)
+        is_ok = probe.get("accessible", False)
+        checks.append({
+            "target": "Telegram Bot API Channel",
+            "identifier": probe.get("bot_username") or (f"Chat ID: {chat_id}" if chat_id else "Bot Token"),
+            "status": "PASS" if is_ok else "WARNING",
+            "message": probe.get("message") or "Telegram Bot verified.",
+            "bot_username": probe.get("bot_username"),
+            "chat_accessible": probe.get("chat_accessible", False),
+        })
+        if not is_ok:
+            overall_success = False
+
     # 2. Probe Zoho Books ERP Configuration
     if payload.zoho_org_id:
         try:
@@ -2076,6 +2095,18 @@ async def test_client_ingestion(
             "success": True,
             "status": "READY",
             "message": f"Inbound email routing active at {client.source_email or 's4bookkeeping@service4gh.com'}",
+        }
+
+    elif source_type == "telegram":
+        cfg = client.source_config or {}
+        from app.services.telegram_service import TelegramService
+        tg = TelegramService(bot_token=cfg.get("telegram_bot_token"))
+        probe = await tg.test_connection(chat_id=cfg.get("telegram_chat_id"))
+        return {
+            "success": probe.get("accessible", False),
+            "status": "CONNECTED" if probe.get("accessible", False) else "FAILED",
+            "message": probe.get("message") or "Telegram Bot channel verified.",
+            "details": probe,
         }
 
     return {

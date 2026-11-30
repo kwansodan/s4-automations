@@ -49,39 +49,6 @@ class DirectAgentMessagePayload(BaseModel):
     send_external_reply: bool = Field(default=False)
 
 
-class TenantWhatsAppConfigPayload(BaseModel):
-    whatsapp_mode: str = Field(
-        default="platform_shared",
-        description="platform_shared, dedicated_meta, or dedicated_twilio",
-    )
-    whatsapp_phone_number: Optional[str] = Field(
-        default=None,
-        description="Tenant's dedicated WhatsApp Business number (e.g. +233551234567)",
-    )
-    whatsapp_phone_number_id: Optional[str] = Field(
-        default=None,
-        description="Meta Cloud API Phone Number ID or Twilio From SID",
-    )
-    whatsapp_waba_id: Optional[str] = Field(
-        default=None,
-        description="Meta WhatsApp Business Account (WABA) ID",
-    )
-    whatsapp_access_token: Optional[str] = Field(
-        default=None,
-        description="Meta System User Access Token or Twilio Auth Token",
-    )
-    whatsapp_verify_token: Optional[str] = Field(
-        default=None,
-        description="Webhook verification token for Meta Developer Portal",
-    )
-    twilio_account_sid: Optional[str] = Field(
-        default=None,
-        description="Twilio Account SID for dedicated Twilio WhatsApp mode",
-    )
-    twilio_auth_token: Optional[str] = Field(
-        default=None,
-        description="Twilio Auth Token for dedicated Twilio WhatsApp mode",
-    )
 
 
 class ExecuteAgentGoalPayload(BaseModel):
@@ -888,120 +855,16 @@ async def trigger_agents_heartbeat(
     )
 
 
-@router.get("/{client_id}/whatsapp-config", summary="Get Tenant WhatsApp Business Number Configuration")
-async def get_tenant_whatsapp_config(
-    client_id: str,
-    db: Session = Depends(get_db_session),
-    _admin: dict = Depends(require_admin_user),
-) -> Dict[str, Any]:
-    """Returns the client's WhatsApp Business communication configuration and copyable webhook URLs."""
-    client = verify_client_access(db, _admin, client_id)
-
-    custom_cfg = client.custom_config or {}
-    wa_cfg = dict(custom_cfg.get("whatsapp_config") or {})
-    base_url = (settings.APP_BASE_URL or "https://aut.service4gh.com").rstrip("/")
-    verify_tok = wa_cfg.get("whatsapp_verify_token") or f"s4_wa_verify_{client_id}"
-    has_token = bool(wa_cfg.get("whatsapp_access_token") and wa_cfg.get("whatsapp_access_token") != "••••••••")
-    has_twilio_token = bool(wa_cfg.get("twilio_auth_token") and wa_cfg.get("twilio_auth_token") != "••••••••")
-    tenant_webhook = f"{base_url}/api/v1/agents/webhooks/whatsapp/{client_id}"
-
-    return {
-        "client_id": client_id,
-        "client_name": client.name,
-        "whatsapp_mode": wa_cfg.get("whatsapp_mode") or "platform_shared",
-        "whatsapp_phone_number": wa_cfg.get("whatsapp_phone_number") or settings.WHATSAPP_PLATFORM_NUMBER,
-        "whatsapp_phone_number_id": wa_cfg.get("whatsapp_phone_number_id") or "",
-        "whatsapp_waba_id": wa_cfg.get("whatsapp_waba_id") or "",
-        "has_access_token": has_token,
-        "has_custom_access_token": has_token,
-        "twilio_account_sid": wa_cfg.get("twilio_account_sid") or "",
-        "has_twilio_auth_token": has_twilio_token,
-        "whatsapp_verify_token": verify_tok,
-        "webhook_url": tenant_webhook,
-        "webhook_callback_url": tenant_webhook,
-        "global_webhook_url": f"{base_url}/api/v1/agents/webhooks/whatsapp",
-        "platform_shared_number": settings.WHATSAPP_PLATFORM_NUMBER,
-    }
-
-
-@router.put("/{client_id}/whatsapp-config", summary="Save Tenant Dedicated WhatsApp Business Number Configuration")
-async def save_tenant_whatsapp_config(
-    client_id: str,
-    payload: TenantWhatsAppConfigPayload,
-    db: Session = Depends(get_db_session),
-    _admin: dict = Depends(require_admin_user),
-) -> Dict[str, Any]:
-    """
-    Allows a SaaS user/client to configure their own dedicated WhatsApp Business number
-    (Meta Cloud API or Twilio) or switch back to the Platform Shared Gateway.
-    """
-    client = verify_client_access(db, _admin, client_id)
-
-    custom_cfg = dict(client.custom_config or {})
-    existing_wa = dict(custom_cfg.get("whatsapp_config") or {})
-
-    existing_wa["whatsapp_mode"] = payload.whatsapp_mode
-    if payload.whatsapp_phone_number is not None:
-        existing_wa["whatsapp_phone_number"] = payload.whatsapp_phone_number.strip()
-    if payload.whatsapp_phone_number_id is not None:
-        existing_wa["whatsapp_phone_number_id"] = payload.whatsapp_phone_number_id.strip()
-    if payload.whatsapp_waba_id is not None:
-        existing_wa["whatsapp_waba_id"] = payload.whatsapp_waba_id.strip()
-    if payload.whatsapp_access_token and payload.whatsapp_access_token != "••••••••":
-        existing_wa["whatsapp_access_token"] = payload.whatsapp_access_token.strip()
-    if payload.twilio_account_sid is not None:
-        existing_wa["twilio_account_sid"] = payload.twilio_account_sid.strip()
-    if payload.twilio_auth_token and payload.twilio_auth_token != "••••••••":
-        existing_wa["twilio_auth_token"] = payload.twilio_auth_token.strip()
-    if payload.whatsapp_verify_token:
-        existing_wa["whatsapp_verify_token"] = payload.whatsapp_verify_token.strip()
-    elif not existing_wa.get("whatsapp_verify_token"):
-        existing_wa["whatsapp_verify_token"] = f"s4_wa_verify_{client_id}"
-
-    custom_cfg["whatsapp_config"] = existing_wa
-    client.custom_config = custom_cfg
-    flag_modified(client, "custom_config")
-
-    # Re-sync agents so each agent inherits the updated WhatsApp mode and number
-    synced = AgentCommsService.sync_client_agents_list(client)
-    for ag in synced:
-        ag["whatsapp_mode"] = existing_wa["whatsapp_mode"]
-        if existing_wa.get("whatsapp_phone_number"):
-            ag["whatsapp_phone_number"] = existing_wa["whatsapp_phone_number"]
-        if existing_wa.get("whatsapp_phone_number_id"):
-            ag["whatsapp_phone_number_id"] = existing_wa["whatsapp_phone_number_id"]
-    client.agents = synced
-    client.pipelines = synced
-    flag_modified(client, "agents")
-    flag_modified(client, "pipelines")
-    client.updated_at = datetime.now(timezone.utc)
-
-    db.add(client)
-    db.commit()
-    db.refresh(client)
-
-    AuditService.log(
-        client_id=client_id,
-        action="WHATSAPP_CONFIG_UPDATED",
-        details={
-            "whatsapp_mode": existing_wa["whatsapp_mode"],
-            "whatsapp_phone_number": existing_wa.get("whatsapp_phone_number"),
-        },
-    )
-
-    return await get_tenant_whatsapp_config(client_id=client_id, db=db, _admin=_admin)
-
-
 @router.get("/{client_id}/{agent_id}/messages", summary="Get Multi-Channel Conversation History for an Agent")
 async def list_agent_messages(
     client_id: str,
     agent_id: str,
-    channel: Optional[str] = Query(default=None, description="EMAIL, WHATSAPP, IN_APP, or ALL"),
+    channel: Optional[str] = Query(default=None, description="EMAIL, TELEGRAM, IN_APP, or ALL"),
     limit: int = Query(default=100, ge=1, le=500),
     db: Session = Depends(get_db_session),
     _admin: dict = Depends(require_admin_user),
 ) -> Dict[str, Any]:
-    """Returns chronological Email, WhatsApp, and In-App messages for a specific Agent (or ALL agents on a client)."""
+    """Returns chronological Email, Telegram, and In-App messages for a specific Agent (or ALL agents on a client)."""
     verify_client_access(db, _admin, client_id, allow_missing_for_platform_admin=True)
     AgentCommsService.ensure_table(db)
     from app.api.v1.clients import get_client_id_aliases
@@ -1023,7 +886,7 @@ async def list_agent_messages(
     }
 
 
-@router.post("/{client_id}/{agent_id}/message", summary="Send or Simulate a Message to an Agent via Email, WhatsApp, or In-App")
+@router.post("/{client_id}/{agent_id}/message", summary="Send or Simulate a Message to an Agent via Email, Telegram, or In-App")
 async def send_message_to_agent(
     client_id: str,
     agent_id: str,
@@ -1032,7 +895,7 @@ async def send_message_to_agent(
     admin: dict = Depends(require_admin_user),
 ) -> Dict[str, Any]:
     """
-    Allows an accountant or user to communicate with a specific Agent via IN_APP, EMAIL, or WHATSAPP,
+    Allows an accountant or user to communicate with a specific Agent via IN_APP, EMAIL, or TELEGRAM,
     triggering the Gemini AI Engine, learning any taught rules, and returning the AI response.
     """
     client = verify_client_access(db, admin, client_id)
@@ -1053,13 +916,13 @@ async def send_message_to_agent(
     sender = payload.sender_address or (
         admin.get("email", "accountant@service4gh.com")
         if ch in ("EMAIL", "IN_APP")
-        else "+233240000000"
+        else "telegram_user"
     )
     recipient = (
         str(target_agent.get("agent_email"))
         if ch == "EMAIL"
-        else str(target_agent.get("whatsapp_phone_number") or settings.WHATSAPP_PLATFORM_NUMBER)
-        if ch == "WHATSAPP"
+        else str(target_agent.get("telegram_chat_id") or "telegram_chat")
+        if ch == "TELEGRAM"
         else str(target_agent.get("name"))
     )
 
