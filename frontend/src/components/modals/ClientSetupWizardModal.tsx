@@ -577,25 +577,25 @@ export const ClientSetupWizardModal: React.FC = () => {
   ];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-slate-950/85 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="bg-slate-900 border border-sky-500/30 rounded-2xl w-full max-w-4xl shadow-2xl flex flex-col max-h-[90vh] overflow-hidden">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-slate-900/40 backdrop-blur-xs animate-in fade-in duration-200">
+      <div className="bg-white border border-[#E2E8F0] rounded-2xl w-full max-w-4xl shadow-2xl flex flex-col max-h-[90vh] overflow-hidden text-[#0F172A]">
         
         {/* Header */}
-        <div className="px-6 py-4 bg-slate-950/80 border-b border-slate-800 flex items-center justify-between">
+        <div className="px-6 py-4 bg-[#F8FAFC] border-b border-[#E2E8F0] flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-sky-600 to-indigo-600 flex items-center justify-center text-white shadow-lg shadow-sky-500/20">
+            <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-[#0284C7] to-[#0EA5E9] flex items-center justify-center text-white shadow-xs">
               <Building2 className="w-5 h-5" />
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h2 className="text-base font-bold text-white tracking-tight">
+                <h2 className="text-base font-bold text-[#0F172A] tracking-tight">
                   New Client Organization Onboarding
                 </h2>
-                <span className="text-[10px] bg-sky-500/15 border border-sky-500/30 text-sky-300 font-mono px-2 py-0.5 rounded-full font-bold">
+                <span className="text-[10px] bg-[#F0F9FF] border border-[#BAE6FD] text-[#0284C7] font-mono px-2 py-0.5 rounded-full font-bold">
                   Step {currentStep} of 4
                 </span>
               </div>
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-[#64748B]">
                 Register a new client entity, target accounting software credentials, and firm-wide AI quality guardrails.
               </p>
             </div>
@@ -606,7 +606,7 @@ export const ClientSetupWizardModal: React.FC = () => {
               <button
                 type="button"
                 onClick={handleResetDraft}
-                className="text-[11px] bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-red-300 px-2.5 py-1 rounded-lg transition cursor-pointer"
+                className="text-[11px] bg-slate-100 hover:bg-slate-200 text-slate-600 hover:text-red-600 px-2.5 py-1 rounded-lg border border-[#E2E8F0] transition cursor-pointer"
                 title="Discard draft and start fresh"
               >
                 Reset Draft
@@ -617,7 +617,7 @@ export const ClientSetupWizardModal: React.FC = () => {
                 syncDraft();
                 setIsWizardOpen(false);
               }}
-              className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer"
+              className="p-2 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition cursor-pointer"
             >
               <X className="w-5 h-5" />
             </button>
@@ -625,7 +625,7 @@ export const ClientSetupWizardModal: React.FC = () => {
         </div>
 
         {/* Multi-Step Progress Tracker Bar */}
-        <div className="px-6 py-3 bg-slate-950/40 border-b border-slate-800/80">
+        <div className="px-6 py-3 bg-[#F8FAFC] border-b border-[#E2E8F0]">
           <div className="grid grid-cols-4 gap-2">
             {stepsList.map((s) => {
               const StepIcon = s.icon;
@@ -639,19 +639,19 @@ export const ClientSetupWizardModal: React.FC = () => {
                   onClick={() => handleStepJump(s.num)}
                   className={`flex items-center gap-2 py-2 px-3 rounded-xl text-left transition-all cursor-pointer ${
                     isCurrent
-                      ? 'bg-sky-500/20 border border-sky-500/50 text-white shadow-md shadow-sky-500/10'
+                      ? 'bg-[#F0F9FF] border border-[#0284C7] text-[#0284C7] shadow-xs'
                       : isPast
-                      ? 'bg-slate-900/60 border border-emerald-500/30 text-emerald-300 hover:bg-slate-850'
-                      : 'bg-slate-900/30 border border-slate-800/50 text-slate-500 hover:bg-slate-850/50'
+                      ? 'bg-[#ECFDF5] border border-[#A7F3D0] text-emerald-700 hover:bg-[#D1FAE5]'
+                      : 'bg-white border border-[#E2E8F0] text-slate-400 hover:bg-slate-50'
                   }`}
                 >
                   <div
                     className={`w-6 h-6 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 ${
                       isCurrent
-                        ? 'bg-sky-500 text-white'
+                        ? 'bg-[#0284C7] text-white'
                         : isPast
-                        ? 'bg-emerald-500/20 text-emerald-300'
-                        : 'bg-slate-800 text-slate-500'
+                        ? 'bg-emerald-100 text-emerald-700'
+                        : 'bg-slate-100 text-slate-400'
                     }`}
                   >
                     {isPast ? '✓' : s.num}
@@ -1553,13 +1553,13 @@ export const ClientSetupWizardModal: React.FC = () => {
         </div>
 
         {/* Footer Navigation Actions */}
-        <div className="px-6 py-4 bg-slate-950/80 border-t border-slate-800 flex items-center justify-between">
+        <div className="px-6 py-4 bg-[#F8FAFC] border-t border-[#E2E8F0] flex items-center justify-between">
           <div>
             {currentStep > 1 && (
               <button
                 type="button"
                 onClick={handlePrevStep}
-                className="flex items-center gap-1 text-xs font-semibold text-slate-300 hover:text-white px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 transition cursor-pointer"
+                className="flex items-center gap-1 text-xs font-semibold text-slate-700 hover:text-[#0F172A] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 border border-[#E2E8F0] transition cursor-pointer"
               >
                 <ChevronLeft className="w-3.5 h-3.5" />
                 <span>Back</span>
@@ -1574,7 +1574,7 @@ export const ClientSetupWizardModal: React.FC = () => {
                 syncDraft();
                 setIsWizardOpen(false);
               }}
-              className="text-xs font-semibold text-slate-400 hover:text-white px-3.5 py-2 rounded-xl transition cursor-pointer"
+              className="text-xs font-semibold text-slate-500 hover:text-[#0F172A] px-3.5 py-2 rounded-xl transition cursor-pointer"
             >
               Save Draft &amp; Exit
             </button>
@@ -1584,7 +1584,7 @@ export const ClientSetupWizardModal: React.FC = () => {
                 type="button"
                 onClick={handleNextStep}
                 disabled={currentStep === 1 && !name.trim()}
-                className="flex items-center gap-1.5 bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white font-bold text-xs px-4 py-2 rounded-xl shadow-lg shadow-sky-600/20 transition cursor-pointer"
+                className="flex items-center gap-1.5 bg-[#0284C7] hover:bg-[#0EA5E9] disabled:opacity-50 text-white font-bold text-xs px-4 py-2 rounded-xl shadow-xs transition cursor-pointer"
               >
                 <span>Continue</span>
                 <ChevronRight className="w-3.5 h-3.5" />
@@ -1594,7 +1594,7 @@ export const ClientSetupWizardModal: React.FC = () => {
                 type="button"
                 onClick={handleLaunchClient}
                 disabled={isSubmitting || !name.trim()}
-                className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-xs px-5 py-2.5 rounded-xl shadow-lg shadow-emerald-600/30 transition cursor-pointer"
+                className="flex items-center gap-1.5 bg-[#059669] hover:bg-[#047857] disabled:opacity-50 text-white font-bold text-xs px-5 py-2.5 rounded-xl shadow-xs transition cursor-pointer"
               >
                 {isSubmitting ? <RefreshCw className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
                 <span>Create Client Organization</span>

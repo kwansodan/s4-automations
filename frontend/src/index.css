@@ -199,14 +199,14 @@ a[class*="bg-sky-600"]:hover,
   border-color: #0369A1 !important;
 }
 
-[class*="bg-slate-9"].text-white,
-[class*="bg-slate-9"] .text-white,
-[class*="bg-slate-8"].text-white,
-[class*="bg-slate-8"] .text-white,
-[class*="bg-[#0F172A]"].text-white,
-[class*="bg-[#0F172A]"] .text-white,
-[class*="bg-gradient-to-"].text-white,
-[class*="bg-gradient-to-"] .text-white,
+[class*="bg-slate-9"].text-white:not(input):not(select):not(textarea),
+[class*="bg-slate-9"] .text-white:not(input):not(select):not(textarea),
+[class*="bg-slate-8"].text-white:not(input):not(select):not(textarea),
+[class*="bg-slate-8"] .text-white:not(input):not(select):not(textarea),
+[class*="bg-[#0F172A]"].text-white:not(input):not(select):not(textarea),
+[class*="bg-[#0F172A]"] .text-white:not(input):not(select):not(textarea),
+[class*="bg-gradient-to-"].text-white:not(input):not(select):not(textarea),
+[class*="bg-gradient-to-"] .text-white:not(input):not(select):not(textarea),
 button[class*="bg-emerald-6"],
 button[class*="bg-amber-6"],
 button[class*="bg-rose-6"],
@@ -296,20 +296,41 @@ tbody tr:hover td {
   background-color: #F8FAFC !important;
 }
 
-/* Form inputs & controls */
-input, select, textarea {
+/* Form inputs & controls: strictly enforce high-contrast #0F172A text on #FFFFFF background */
+input,
+select,
+textarea,
+input.text-white,
+select.text-white,
+textarea.text-white,
+[class*="bg-slate-9"] input,
+[class*="bg-slate-9"] select,
+[class*="bg-slate-9"] textarea,
+[class*="bg-slate-8"] input,
+[class*="bg-slate-8"] select,
+[class*="bg-slate-8"] textarea,
+[class*="bg-slate-9"] input.text-white,
+[class*="bg-slate-9"] select.text-white,
+[class*="bg-slate-9"] textarea.text-white,
+[class*="bg-[#0F172A]"] input,
+[class*="bg-[#0F172A]"] select,
+[class*="bg-[#0F172A]"] textarea {
   background-color: #FFFFFF !important;
   color: #0F172A !important;
-  border: 1px solid #E2E8F0 !important;
+  border: 1px solid #CBD5E1 !important;
   accent-color: #0284C7 !important;
   font-variant-numeric: tabular-nums;
 }
 
-input::placeholder, textarea::placeholder {
+input::placeholder,
+select::placeholder,
+textarea::placeholder {
   color: #94A3B8 !important;
 }
 
-input:focus, select:focus, textarea:focus {
+input:focus,
+select:focus,
+textarea:focus {
   border-color: #0284C7 !important;
   box-shadow: 0 0 0 2px rgba(2, 132, 199, 0.15) !important;
   outline: none !important;

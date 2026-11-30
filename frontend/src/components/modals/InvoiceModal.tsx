@@ -950,27 +950,27 @@ export const InvoiceModal: React.FC = () => {
   if (!isInvoiceModalOpen) return null;
 
   return (
-    <div className="fixed inset-0 bg-black/75 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 z-50 animate-in fade-in">
-      <div className="w-full max-w-2xl bg-slate-900 border border-emerald-500/30 rounded-2xl p-4 sm:p-6 shadow-2xl animate-in zoom-in-95 max-h-[92vh] overflow-y-auto custom-scrollbar">
+    <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 z-50 animate-in fade-in">
+      <div className="w-full max-w-2xl bg-white border border-[#E2E8F0] rounded-2xl p-4 sm:p-6 shadow-2xl animate-in zoom-in-95 max-h-[92vh] overflow-y-auto custom-scrollbar text-[#0F172A]">
         {/* Modal Top Header */}
-        <div className="flex items-center justify-between pb-3 border-b border-slate-800 mb-4">
+        <div className="flex items-center justify-between pb-3 border-b border-[#E2E8F0] mb-4">
           <div className="flex items-center gap-2">
             {phase === 'live_progress' ? (
-              <Loader2 className="w-5 h-5 text-emerald-400 animate-spin" />
+              <Loader2 className="w-5 h-5 text-[#0284C7] animate-spin" />
             ) : phase === 'receipt' ? (
-              <CheckCircle2 className="w-5 h-5 text-emerald-400" />
+              <CheckCircle2 className="w-5 h-5 text-[#059669]" />
             ) : (
-              <Receipt className="w-5 h-5 text-emerald-400" />
+              <Receipt className="w-5 h-5 text-[#0284C7]" />
             )}
             <div>
-              <h2 className="text-base font-bold text-white leading-tight">
+              <h2 className="text-base font-bold text-[#0F172A] leading-tight">
                 {phase === 'live_progress'
                   ? 'Generating Zoho Books Draft Invoices'
                   : phase === 'receipt'
                   ? 'Invoicing Completed Receipt'
                   : 'Generate Accounting Draft Invoices'}
               </h2>
-              <span className="text-[11px] text-slate-400 block">
+              <span className="text-[11px] text-[#64748B] block">
                 {selectedMonth} {selectedYear} • {customerScope === 'ALL' ? 'All Customers' : customerScope}
               </span>
             </div>
@@ -981,7 +981,7 @@ export const InvoiceModal: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setIsInvoiceModalOpen(false)}
-                className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-xs border border-slate-700 transition cursor-pointer"
+                className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 hover:text-[#0F172A] text-xs border border-[#E2E8F0] transition cursor-pointer"
                 title="Run in background"
               >
                 <Minimize2 className="w-3.5 h-3.5" />
@@ -991,7 +991,7 @@ export const InvoiceModal: React.FC = () => {
             <button
               onClick={phase === 'receipt' ? handleDoneReceipt : handleClose}
               disabled={isSubmitting}
-              className="text-slate-400 hover:text-white p-1 rounded cursor-pointer disabled:opacity-50"
+              className="text-slate-400 hover:text-slate-700 p-1 rounded cursor-pointer transition disabled:opacity-50"
               title="Close modal"
             >
               <X className="w-4 h-4" />
