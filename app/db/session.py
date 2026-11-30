@@ -266,6 +266,35 @@ def run_schema_migrations(active_engine: Engine):
                 conn.commit()
             except Exception:
                 conn.rollback()
+
+            # Step 7: Auto-upgrade legacy LandingPageConfig row 1 if stale
+            try:
+                from app.models.db_models import LandingPageConfig
+                from app.utils.timezone import get_utc_now
+                with Session(active_engine) as session:
+                    cfg = session.exec(select(LandingPageConfig).where(LandingPageConfig.id == 1)).first()
+                    if cfg:
+                        tiers = cfg.pricing_tiers or []
+                        has_legacy_tiers = any(t.get("id") in ("business", "growth") for t in tiers) or not any(t.get("id") == "f-ap" for t in tiers)
+                        has_legacy_hl = "Autonomous Anti-Fraud" not in (cfg.hero_headline or "")
+                        if has_legacy_tiers or has_legacy_hl:
+                            default_cfg = LandingPageConfig(id=1)
+                            cfg.hero_badge = default_cfg.hero_badge
+                            cfg.hero_headline = default_cfg.hero_headline
+                            cfg.hero_subheadline = default_cfg.hero_subheadline
+                            cfg.hero_highlights = default_cfg.hero_highlights
+                            cfg.hero_primary_cta_text = default_cfg.hero_primary_cta_text
+                            cfg.hero_secondary_cta_text = default_cfg.hero_secondary_cta_text
+                            cfg.pricing_tiers = default_cfg.pricing_tiers
+                            cfg.faq_items = default_cfg.faq_items
+                            cfg.whatsapp_message = default_cfg.whatsapp_message
+                            cfg.version = (cfg.version or 1) + 1
+                            cfg.updated_at = get_utc_now()
+                            session.add(cfg)
+                            session.commit()
+                            logger.info("Auto-migrated legacy LandingPageConfig row 1 to F-AP defaults.")
+            except Exception as landing_mig_err:
+                logger.debug(f"Notice on LandingPageConfig migration: {landing_mig_err}")
     except Exception as batch_err:
         logger.warning(f"Notice during schema migration batch: {batch_err}")
 

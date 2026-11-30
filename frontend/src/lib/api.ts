@@ -2464,18 +2464,18 @@ export const DEFAULT_LANDING_CONFIG: LandingPageConfig = {
   announcement_text: '🚀 Live: Multi-Pipeline Ingestion with Automatic Zoho & QuickBooks Reconciliation.',
   announcement_link: '#how-it-works',
 
-  hero_badge: 'Built for Accounting Firms, Hospitality & Multi-Branch Enterprises',
-  hero_headline: 'Stop Manually Keying Receipts, Control Slips & MoMo Statements.',
+  hero_badge: 'Autonomous AI Accounting Agents Fleet for West Africa',
+  hero_headline: 'Autonomous Anti-Fraud AP & Accounting Agents for Modern Enterprises.',
   hero_subheadline:
-    'S4 Automations leverages Gemini Vision AI to read messy handwritten chits, crumpled vendor invoices, and mobile money dockets. It converts them into verified draft bills and invoices inside Zoho Books, QuickBooks, and Xero with 1 click.',
-  hero_primary_cta_text: 'Request a Free Firm Walkthrough',
+    'S4 Automations deploys dedicated autonomous accounting agents into your finance workflow. The Forwarding Accounts Payable (F-AP) Agent intercepts supplier bills via email and WhatsApp, verifies bank accounts against your approved master, calculates Ghana WHT (Act 896), and posts verified draft bills into Zoho Books, QuickBooks, and Odoo.',
+  hero_primary_cta_text: 'Start 14-Day Free F-AP Pilot',
   hero_primary_cta_action: 'lead_modal',
-  hero_secondary_cta_text: 'See How It Works in 3 Steps',
+  hero_secondary_cta_text: 'Explore the Agents Fleet',
   hero_secondary_cta_action: '#how-it-works',
   hero_highlights: [
-    '99.4% Extraction Accuracy',
-    'Human-in-the-Loop Review Sheet',
-    'Direct Bank & MoMo Reconciliation',
+    'Bank Fraud & Compromise Interception',
+    'Ghana Statutory WHT Engine (Act 896)',
+    '1-Tap Mobile Controller Approvals',
   ],
 
   show_announcement: true,
@@ -2492,7 +2492,7 @@ export const DEFAULT_LANDING_CONFIG: LandingPageConfig = {
   show_client_portal_link: true,
 
   whatsapp_number: '233200000000',
-  whatsapp_message: "Hi S4 Team, I'd like to test 3 sample receipts/invoices from my firm for automation.",
+  whatsapp_message: "Hi S4 Team, I'd like to test the Forwarding Accounts Payable (F-AP) Agent for my business.",
 
   roi_hourly_rate_ghs: 75.0,
   roi_default_clients: 12,
@@ -2500,29 +2500,29 @@ export const DEFAULT_LANDING_CONFIG: LandingPageConfig = {
 
   faq_items: [
     {
-      question: 'How does S4 Automations handle messy handwriting and low-light scans?',
+      question: 'How does the F-AP Agent prevent bank account fraud and Business Email Compromise?',
       answer:
-        'Our proprietary S4 Neural Ingestion Engine™ is trained on unstructured West African paperwork. Before any data reaches your ledger, low-confidence fields are flagged in a human-in-the-loop spreadsheet or web review inbox for your team to verify with 1 click.',
+        "Every vendor bill received via email or WhatsApp is checked against your organization's Approved Vendor Master. If an invoice contains bank details or Mobile Money numbers differing from your approved records, the agent immediately holds the bill and alerts your controller via mobile before anything reaches your accounting ledger.",
     },
     {
-      question: 'Will syncing create duplicate invoices or bills in our accounting software?',
+      question: 'How does the agent calculate Ghana Withholding Tax (WHT) under Act 896?',
       answer:
-        'No. Every source document receives a cryptographic checksum. If you re-run an ingestion, our idempotent engine automatically matches existing draft documents and appends only verified items, completely eliminating duplicates.',
+        'The F-AP Agent automatically identifies whether the transaction represents goods (3%), services (5%), or exempt supplies, deducts the statutory withholding amount from the draft bill in Zoho Books or QuickBooks, and generates a monthly GRA WHT Return Schedule for portal filing.',
     },
     {
-      question: 'Can the engine handle local statutory taxes (VAT, NHIL, GETFund, COVID levy)?',
+      question: 'Do our suppliers need to install an app or log into a portal?',
       answer:
-        "Yes. S4's blueprint strategies automatically identify taxable items, calculate statutory levies, and post them directly to the corresponding tax sub-accounts in Zoho Books, QuickBooks, or Xero.",
+        'No. Suppliers simply email invoices to your dedicated agent mailbox (e.g. company.f-ap@agents.service4gh.com) or send bill photos to our verified WhatsApp bot. The agent autonomously extracts and processes the bills.',
     },
     {
-      question: "Do you store our or our clients' confidential financial data?",
+      question: 'Can we sync our existing vendors directly from Zoho Books or QuickBooks?',
       answer:
-        'No. S4 utilizes a Bring-Your-Own-Storage (BYOS) architecture. Your source scans and receipts remain safely inside your own Google Drive or cloud folders. We process and sync directly to your accounting API with bank-grade TLS 1.3 encryption.',
+        'Yes. With 1 click, S4 pulls your active vendor directory from Zoho Books or QuickBooks into your master table, highlighting any suppliers that need remittance bank accounts configured.',
     },
     {
-      question: 'How long does it take to onboard a new business or client?',
+      question: 'How much does the F-AP Agent cost after the 14-day free pilot?',
       answer:
-        'Setup takes less than 15 minutes. Connect your accounting organization via 1-Click OAuth, point S4 to your Google Drive folder, and run your first test extraction immediately.',
+        'Pricing is flat and transparent at GHS 500 / month per entity, which includes 500 processed bills, full bank fraud verification, Ghana WHT calculations, email and WhatsApp bot ingestion, and mobile approvals.',
     },
   ],
 
@@ -2603,6 +2603,28 @@ export async function fetchLandingPageConfig(): Promise<LandingPageConfig> {
       return DEFAULT_LANDING_CONFIG;
     }
     const data = await res.json();
+    // If backend returns stale/legacy config, ensure modern F-AP defaults take precedence
+    const hasLegacyTiers =
+      Array.isArray(data.pricing_tiers) &&
+      (data.pricing_tiers.some((t: any) => t.id === 'business' || t.id === 'growth') ||
+        !data.pricing_tiers.some((t: any) => t.id === 'f-ap'));
+    const isLegacyHeadline =
+      !data.hero_headline || data.hero_headline.includes('Stop Manually Keying');
+
+    if (hasLegacyTiers || isLegacyHeadline) {
+      return {
+        ...DEFAULT_LANDING_CONFIG,
+        ...data,
+        hero_badge: DEFAULT_LANDING_CONFIG.hero_badge,
+        hero_headline: DEFAULT_LANDING_CONFIG.hero_headline,
+        hero_subheadline: DEFAULT_LANDING_CONFIG.hero_subheadline,
+        hero_highlights: DEFAULT_LANDING_CONFIG.hero_highlights,
+        hero_primary_cta_text: DEFAULT_LANDING_CONFIG.hero_primary_cta_text,
+        hero_secondary_cta_text: DEFAULT_LANDING_CONFIG.hero_secondary_cta_text,
+        pricing_tiers: DEFAULT_LANDING_CONFIG.pricing_tiers,
+        faq_items: DEFAULT_LANDING_CONFIG.faq_items,
+      };
+    }
     return { ...DEFAULT_LANDING_CONFIG, ...data };
   } catch (err) {
     console.warn('Falling back to static default landing page configuration:', err);

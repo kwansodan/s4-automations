@@ -330,10 +330,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
             <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3 sm:gap-4">
               <button
-                onClick={() => openLeadModalWithTier('Free Firm Walkthrough')}
+                onClick={() => openLeadModalWithTier(cfg.hero_primary_cta_text || 'Start 14-Day Free F-AP Pilot')}
                 className="w-full sm:w-auto px-6 py-3.5 bg-[#0284C7] hover:bg-[#0EA5E9] text-white rounded-xl text-xs sm:text-sm font-semibold shadow-xs transition cursor-pointer flex items-center justify-center gap-2"
               >
-                <span>{cfg.hero_primary_cta_text || 'Request a Free Firm Walkthrough'}</span>
+                <span>{cfg.hero_primary_cta_text || 'Start 14-Day Free F-AP Pilot'}</span>
                 <ArrowRight className="w-4 h-4" />
               </button>
 
@@ -344,7 +344,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 className="w-full sm:w-auto px-5 py-3.5 bg-white hover:bg-slate-50 text-slate-800 border border-[#E2E8F0] rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer flex items-center justify-center gap-2 shadow-xs"
               >
                 <MessageSquare className="w-4 h-4 text-[#059669]" />
-                <span>Send 3 Sample Slips on WhatsApp (10-Min Audit)</span>
+                <span>Test F-AP Agent on WhatsApp (10-Min Setup)</span>
               </a>
             </div>
 

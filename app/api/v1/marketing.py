@@ -1123,10 +1123,19 @@ async def get_landing_config(
 
     with _LANDING_LOCK:
         if _LANDING_CACHE is not None:
-            response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
-            return _LANDING_CACHE
+            # Verify cached configuration is not legacy
+            cached_tiers = _LANDING_CACHE.get("pricing_tiers") or []
+            cached_hl = _LANDING_CACHE.get("hero_headline") or ""
+            is_legacy_cache = (
+                any(t.get("id") in ("business", "growth") for t in cached_tiers)
+                or not any(t.get("id") == "f-ap" for t in cached_tiers)
+                or "Autonomous Anti-Fraud" not in cached_hl
+            )
+            if not is_legacy_cache:
+                response.headers["Cache-Control"] = "no-cache, must-revalidate"
+                return _LANDING_CACHE
 
-    # Cache miss - load from DB or initialize default
+    # Cache miss or legacy cache - load from DB or initialize default
     cfg = db.exec(select(LandingPageConfig).where(LandingPageConfig.id == 1)).first()
     if not cfg:
         logger.info("Initializing default LandingPageConfig in database...")
@@ -1134,13 +1143,35 @@ async def get_landing_config(
         db.add(cfg)
         db.commit()
         db.refresh(cfg)
+    else:
+        # Check if database row 1 still contains legacy pricing tiers or old headline
+        tiers = cfg.pricing_tiers or []
+        has_legacy_tiers = any(t.get("id") in ("business", "growth") for t in tiers) or not any(t.get("id") == "f-ap" for t in tiers)
+        has_legacy_hl = "Autonomous Anti-Fraud" not in (cfg.hero_headline or "")
+        if has_legacy_tiers or has_legacy_hl:
+            logger.info("Auto-migrating legacy LandingPageConfig row 1 to modern F-AP Commercial Readiness defaults...")
+            default_cfg = LandingPageConfig(id=1)
+            cfg.hero_badge = default_cfg.hero_badge
+            cfg.hero_headline = default_cfg.hero_headline
+            cfg.hero_subheadline = default_cfg.hero_subheadline
+            cfg.hero_highlights = default_cfg.hero_highlights
+            cfg.hero_primary_cta_text = default_cfg.hero_primary_cta_text
+            cfg.hero_secondary_cta_text = default_cfg.hero_secondary_cta_text
+            cfg.pricing_tiers = default_cfg.pricing_tiers
+            cfg.faq_items = default_cfg.faq_items
+            cfg.whatsapp_message = default_cfg.whatsapp_message
+            cfg.version = (cfg.version or 1) + 1
+            cfg.updated_at = get_utc_now()
+            db.add(cfg)
+            db.commit()
+            db.refresh(cfg)
 
     cfg_dict = jsonable_encoder(cfg)
 
     with _LANDING_LOCK:
         _LANDING_CACHE = cfg_dict
 
-    response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
+    response.headers["Cache-Control"] = "no-cache, must-revalidate"
     return cfg_dict
 
 
