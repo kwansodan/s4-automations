@@ -105,32 +105,32 @@ class GeminiOCRService:
             alias_lines = "\n### Known Driver Shorthand Aliases:\n" + "\n".join(alias_entries)
 
         return f"""
-You are an expert commercial laundry billing auditor and OCR specialist for ANR Laundry Services.
-Analyze this physical handwritten laundry control slip (pickup / delivery note).
+You are an expert commercial accounting document auditor and OCR specialist for client billing automation.
+Analyze this physical control document (dispatch note, tally sheet, pickup / delivery note, or service slip).
 Tenant organization: "{client_name}".
 The file name is: "{file_name}".
 
 {customer_lines}
 {alias_lines}
 
-### Standard Zoho Item Catalog:
+### Standard Item & Service Catalog:
 {catalog_lines}
 
 ### Instructions:
-1. Extract the Customer / Hotel Name written in the header of the slip:
-   - Identify the exact handwritten raw text ('raw_customer_name', e.g. "Gallery", "the gallery", "Embassy", "Kwarleyz").
-   - Match it to the most accurate registered customer in the Official Zoho Customers or Known Shorthand Aliases list above ('reconciled_customer_name').
+1. Extract the Customer / Counterparty Name written on the document:
+   - Identify the exact raw text ('raw_customer_name').
+   - Match it to the most accurate registered customer in the Official Customers or Known Shorthand Aliases list above ('reconciled_customer_name').
    - If unable to match confidently, set 'reconciled_customer_name' to the raw text or leave blank.
-2. Extract the Date on the slip in DD/MM/YYYY format.
-3. For each linen row / item written on the slip:
-   - Identify the exact handwritten raw text ('raw_item_name', e.g. "B/Sheet Dbl", "F/Towel", "Bath Mat").
-   - Match it semantically to the most accurate item in the Standard Zoho Catalog ('standard_item_name' and 'zoho_item_id').
+2. Extract the Date on the document in DD/MM/YYYY format.
+3. For each item or service line written on the document:
+   - Identify the exact raw text ('raw_item_name').
+   - Match it semantically to the most accurate item in the Standard Catalog ('standard_item_name' and 'zoho_item_id').
    - Extract 'unit_rate' from the catalog matching this item.
-   - Extract 'pickup_qty' (pieces picked up / collected for washing). If none, 0.
-   - Extract 'delivery_qty' (clean pieces returned / delivered back to client). If none, 0.
+   - Extract 'pickup_qty' (dispatched / collected pieces or units). If none, 0.
+   - Extract 'delivery_qty' (completed / delivered pieces or units). If none, 0.
    - Calculate 'unreturned_loss_qty' as (pickup_qty - delivery_qty).
-   - Assign 'confidence_score' ("HIGH", "MEDIUM", or "LOW") based on handwriting legibility.
-   - Add any 'remarks' (e.g. torn, stained, guest laundry, replacement).
+   - Assign 'confidence_score' ("HIGH", "MEDIUM", or "LOW") based on document legibility.
+   - Add any 'remarks' (e.g. damaged, stained, guest service, replacement, condition note).
 4. Assign an overall document 'overall_confidence' ("HIGH", "MEDIUM", or "LOW").
 
 Return strictly valid JSON conforming to the schema.

@@ -1,14 +1,13 @@
-"""Tests for Multi-Tenant Automation Strategies & Strategy Factory."""
+"""Tests for Universal Multi-Tenant Dynamic Blueprint Strategies & Strategy Factory."""
 
 import pytest
+from unittest.mock import AsyncMock
 from sqlmodel import Session, select
 from app.strategies.factory import StrategyFactory
-from app.strategies.commercial_laundry import CommercialLaundryStrategy
-from app.strategies.polaris_advisory import PolarisBankFeedStrategy
-from app.strategies.mr_osei_property import MrOseiPropertyStrategy
+from app.strategies.dynamic_blueprint import DynamicBlueprintStrategy
 from app.strategies.base import BaseAutomationStrategy, SourceDocument, ExtractedLineItem
+from app.models.db_models import ClientOrganization, StagedTransaction
 from app.db.session import engine, init_db
-from app.models.db_models import StagedTransaction
 
 
 @pytest.fixture(autouse=True)
@@ -16,23 +15,32 @@ def setup_db():
     init_db()
 
 
-from unittest.mock import AsyncMock
-from app.strategies.dynamic_blueprint import DynamicBlueprintStrategy
-
-
 def test_strategy_factory_resolution():
-    """Verify factory returns appropriate strategy instance for each client."""
-    assert isinstance(StrategyFactory.get("anr_group"), (CommercialLaundryStrategy, DynamicBlueprintStrategy))
-    assert isinstance(StrategyFactory.get("polaris"), (PolarisBankFeedStrategy, DynamicBlueprintStrategy))
-    assert isinstance(StrategyFactory.get("mr_osei"), MrOseiPropertyStrategy)
-    # Default fallback
-    assert isinstance(StrategyFactory.get("unknown_client"), CommercialLaundryStrategy)
+    """Verify factory returns DynamicBlueprintStrategy instance for any client."""
+    assert isinstance(StrategyFactory.get("anr_group"), DynamicBlueprintStrategy)
+    assert isinstance(StrategyFactory.get("polaris"), DynamicBlueprintStrategy)
+    assert isinstance(StrategyFactory.get("mr_osei"), DynamicBlueprintStrategy)
+    # Universal fallback for unknown clients also returns clean DynamicBlueprintStrategy
+    assert isinstance(StrategyFactory.get("unknown_client"), DynamicBlueprintStrategy)
 
 
 @pytest.mark.asyncio
-async def test_polaris_bank_feed_strategy_execution():
-    """Verify Polaris strategy executes and stages transactions in PostgreSQL."""
-    strategy = PolarisBankFeedStrategy()
+async def test_dynamic_blueprint_bank_feed_execution():
+    """Verify DynamicBlueprintStrategy executes bank feed transactions and stages in PostgreSQL."""
+    client_org = ClientOrganization(
+        id="polaris",
+        name="Polaris Advisory",
+        pipelines=[
+            {
+                "id": "p_bank_01",
+                "name": "Stanbic Bank Statement Feed",
+                "section": "BANK",
+                "entity_type": "bank_statement",
+                "source_type": "bank_feed",
+            }
+        ],
+    )
+    strategy = DynamicBlueprintStrategy(client=client_org)
 
     sample_sources = [
         SourceDocument(
@@ -88,7 +96,7 @@ async def test_polaris_bank_feed_strategy_execution():
     strategy.discover_sources = AsyncMock(return_value=sample_sources)
     strategy.extract_and_validate = AsyncMock(return_value=sample_items)
 
-    result = await strategy.execute(month="August", year=2026, auto_post=True)
+    result = await strategy.execute(month="August", year=2026, auto_post=False)
 
     assert result.client_id == "polaris"
     assert result.status == "COMPLETED"
@@ -102,14 +110,27 @@ async def test_polaris_bank_feed_strategy_execution():
 
 
 @pytest.mark.asyncio
-async def test_mr_osei_property_strategy_execution():
-    """Verify Mr. Osei strategy executes and stages rent ledger rows."""
-    strategy = MrOseiPropertyStrategy()
+async def test_dynamic_blueprint_property_rent_execution():
+    """Verify DynamicBlueprintStrategy executes and stages rent ledger rows."""
+    client_org = ClientOrganization(
+        id="mr_osei",
+        name="Mr. Osei Property",
+        pipelines=[
+            {
+                "id": "p_rent_01",
+                "name": "Tenancy Rent Receipts",
+                "section": "AR",
+                "entity_type": "ar_sales_invoice",
+                "source_type": "google_drive",
+            }
+        ],
+    )
+    strategy = DynamicBlueprintStrategy(client=client_org)
 
     sample_sources = [
         SourceDocument(
             file_name="Rent_Receipt_Unit4B.pdf",
-            source_type="email_attachment",
+            source_type="google_drive",
             mime_type="application/pdf",
         )
     ]
@@ -137,7 +158,7 @@ async def test_mr_osei_property_strategy_execution():
     strategy.discover_sources = AsyncMock(return_value=sample_sources)
     strategy.extract_and_validate = AsyncMock(return_value=sample_items)
 
-    result = await strategy.execute(month="August", year=2026, auto_post=True)
+    result = await strategy.execute(month="August", year=2026, auto_post=False)
 
     assert result.client_id == "mr_osei"
     assert result.status == "COMPLETED"
@@ -152,11 +173,11 @@ async def test_mr_osei_property_strategy_execution():
 def test_custom_strategy_registration():
     """Verify new client strategies can be registered dynamically."""
     class ApexCustomStrategy(BaseAutomationStrategy):
-        def __init__(self):
-            super().__init__(client_id="apex_custom", client_name="Apex Logistics")
+        def __init__(self, client_id="apex_custom", client_name="Apex Logistics"):
+            super().__init__(client_id=client_id, client_name=client_name)
         async def discover_sources(self, month, year):
             return []
-        async def extract_and_validate(self, sources):
+        async def extract_and_validate(self, sources, **kwargs):
             return []
         async def sync_review_workspace(self, month, year, items):
             return {}
@@ -166,3 +187,4 @@ def test_custom_strategy_registration():
     StrategyFactory.register("apex_custom", ApexCustomStrategy)
     resolved = StrategyFactory.get("apex_custom")
     assert isinstance(resolved, ApexCustomStrategy)
+

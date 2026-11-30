@@ -115,19 +115,23 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, setIsMobileOpen 
       icon: HelpCircle,
     });
 
-    // GL Accountant: General Ledger Review, Adjustments & Working Papers
-    items.push({
-      sub: 'gl',
-      label: 'GL & Closing',
-      icon: Scale,
-    });
+    // GL Accountant: General Ledger Review, Adjustments & Working Papers (Active only when GL agent is configured)
+    if (activeSections.hasGl) {
+      items.push({
+        sub: 'gl',
+        label: 'GL & Closing',
+        icon: Scale,
+      });
+    }
 
-    // Financial Reporting: Multi-Statement Packs & Disclosures
-    items.push({
-      sub: 'fr',
-      label: 'Financial Reports',
-      icon: BarChart3,
-    });
+    // Financial Reporting: Multi-Statement Packs & Disclosures (Active only when FR agent is configured)
+    if (activeSections.hasFr) {
+      items.push({
+        sub: 'fr',
+        label: 'Financial Reports',
+        icon: BarChart3,
+      });
+    }
 
     return items;
   }, [activeSections, isIndividualBusiness]);

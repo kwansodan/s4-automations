@@ -53,7 +53,7 @@ import {
 
 export const ClientGLTab: React.FC = () => {
   const { currentClient } = useClient();
-  const { startAgentTask } = useAutomation();
+  const { startAgentTask, selectedMonth, selectedYear } = useAutomation();
   const [tb, setTb] = useState<TrialBalanceResponse | null>(null);
   const [workingPapers, setWorkingPapers] = useState<ManualJournalWorkingPaperItem[]>([]);
   const [checklist, setChecklist] = useState<MonthEndCloseChecklist | null>(null);
@@ -415,13 +415,17 @@ export const ClientGLTab: React.FC = () => {
               <div>
                 <div className="flex items-center gap-2 flex-wrap">
                   <h3 className="text-sm font-bold text-[#0F172A]">
-                    October 2026 Close Schedule
+                    {selectedMonth || 'Current Period'} {selectedYear || new Date().getFullYear()} Close Schedule
                   </h3>
-                  <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-sky-50 text-sky-700 border border-sky-200 uppercase">
-                    {checklist?.status || 'IN_PROGRESS'}
+                  <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full uppercase border ${
+                    checklist?.status === 'COMPLETED' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' :
+                    checklist?.status === 'IN_PROGRESS' ? 'bg-sky-50 text-sky-700 border-sky-200' :
+                    'bg-slate-100 text-slate-700 border-slate-200'
+                  }`}>
+                    {checklist?.status || 'NOT_STARTED'}
                   </span>
                   <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-purple-50 text-purple-700 border border-purple-200">
-                    Autonomy: {checklist?.autonomy_level || 'semi_autonomous'}
+                    Autonomy: {checklist?.autonomy_level || 'standard'}
                   </span>
                 </div>
                 <p className="text-xs text-[#64748B] mt-1">
@@ -492,15 +496,21 @@ export const ClientGLTab: React.FC = () => {
               <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-bold text-slate-700">Customer AR (Acct 1200)</span>
-                  <span className="text-[10px] font-bold px-2 py-0.2 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
-                    {tieOuts?.accounts_receivable?.status || 'TIED_OUT'}
+                  <span className={`text-[10px] font-bold px-2 py-0.2 rounded-full border ${
+                    tieOuts?.accounts_receivable?.status === 'TIED_OUT'
+                      ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                      : 'bg-slate-100 text-slate-700 border-slate-300'
+                  }`}>
+                    {tieOuts?.accounts_receivable?.status || 'NOT_EVALUATED'}
                   </span>
                 </div>
                 <div className="text-sm font-mono font-bold text-[#0F172A]">
-                  GHS {tieOuts?.accounts_receivable?.gl_balance?.toLocaleString(undefined, { minimumFractionDigits: 2 }) || '215,000.00'}
+                  GHS {tieOuts?.accounts_receivable?.gl_balance != null
+                    ? tieOuts.accounts_receivable.gl_balance.toLocaleString(undefined, { minimumFractionDigits: 2 })
+                    : '0.00'}
                 </div>
                 <p className="text-[11px] text-slate-500 line-clamp-1">
-                  {tieOuts?.accounts_receivable?.message || 'Customer dispatch slips and billing locked.'}
+                  {tieOuts?.accounts_receivable?.message || 'No customer dispatch slips or subledger data for period.'}
                 </p>
               </div>
 
@@ -508,15 +518,21 @@ export const ClientGLTab: React.FC = () => {
               <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-bold text-slate-700">Vendor AP (Acct 2100)</span>
-                  <span className="text-[10px] font-bold px-2 py-0.2 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
-                    {tieOuts?.accounts_payable?.status || 'TIED_OUT'}
+                  <span className={`text-[10px] font-bold px-2 py-0.2 rounded-full border ${
+                    tieOuts?.accounts_payable?.status === 'TIED_OUT'
+                      ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                      : 'bg-slate-100 text-slate-700 border-slate-300'
+                  }`}>
+                    {tieOuts?.accounts_payable?.status || 'NOT_EVALUATED'}
                   </span>
                 </div>
                 <div className="text-sm font-mono font-bold text-[#0F172A]">
-                  GHS {tieOuts?.accounts_payable?.gl_balance?.toLocaleString(undefined, { minimumFractionDigits: 2 }) || '142,000.00'}
+                  GHS {tieOuts?.accounts_payable?.gl_balance != null
+                    ? tieOuts.accounts_payable.gl_balance.toLocaleString(undefined, { minimumFractionDigits: 2 })
+                    : '0.00'}
                 </div>
                 <p className="text-[11px] text-slate-500 line-clamp-1">
-                  {tieOuts?.accounts_payable?.message || 'Vendor invoices parsed and subledger matched.'}
+                  {tieOuts?.accounts_payable?.message || 'No vendor bills or subledger data for period.'}
                 </p>
               </div>
 
@@ -524,15 +540,23 @@ export const ClientGLTab: React.FC = () => {
               <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-bold text-slate-700">Bank &amp; Suspense Clearance</span>
-                  <span className="text-[10px] font-bold px-2 py-0.2 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
-                    {tieOuts?.bank_reconciliation?.suspense_cleared ? 'ZERO CLEARED' : 'CHECK PENDING'}
+                  <span className={`text-[10px] font-bold px-2 py-0.2 rounded-full border ${
+                    tieOuts?.bank_reconciliation?.suspense_cleared
+                      ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                      : 'bg-slate-100 text-slate-700 border-slate-300'
+                  }`}>
+                    {tieOuts?.bank_reconciliation?.suspense_cleared
+                      ? 'ZERO CLEARED'
+                      : (tieOuts?.bank_reconciliation ? 'CHECK PENDING' : 'NOT_EVALUATED')}
                   </span>
                 </div>
                 <div className="text-sm font-mono font-bold text-[#0F172A]">
-                  Suspense: GHS {tieOuts?.bank_reconciliation?.suspense_account_balance?.toFixed(2) || '0.00'}
+                  Suspense: GHS {tieOuts?.bank_reconciliation?.suspense_account_balance != null
+                    ? tieOuts.bank_reconciliation.suspense_account_balance.toFixed(2)
+                    : '0.00'}
                 </div>
                 <p className="text-[11px] text-slate-500 line-clamp-1">
-                  {tieOuts?.bank_reconciliation?.message || 'Operating bank accounts reconciled. Zero suspense.'}
+                  {tieOuts?.bank_reconciliation?.message || 'No bank statements or feeds recorded for period.'}
                 </p>
               </div>
             </div>

@@ -398,17 +398,6 @@ export interface PipelineSimulationResult {
   source_file_name?: string;
 }
 
-export interface StarterRecipe {
-  id: string;
-  name: string;
-  icon: string;
-  tagline: string;
-  description: string;
-  defaultVolume: string;
-  currency: string;
-  pipelines: IngestionPipeline[];
-  blueprints: BlueprintStep[];
-}
 
 export interface ValidationIssue {
   field_name: string;

@@ -5,8 +5,8 @@ from unittest.mock import AsyncMock
 from sqlmodel import Session, select
 
 from app.db.session import get_engine
-from app.models.db_models import StagedTransaction
-from app.strategies.commercial_laundry import CommercialLaundryStrategy
+from app.models.db_models import StagedTransaction, ClientOrganization
+from app.strategies.dynamic_blueprint import DynamicBlueprintStrategy
 from app.strategies.base import ExtractedLineItem
 from app.api.v1.clients import prune_duplicate_staged_transactions
 
@@ -49,7 +49,9 @@ async def test_commercial_laundry_sync_idempotency_preserves_audited_state():
         )
     ]
 
-    strategy = CommercialLaundryStrategy(client_id=client_id, client_name="ANR Group")
+    client_org = ClientOrganization(id=client_id, name="ANR Group", pipelines=[], agents=[])
+    strategy = DynamicBlueprintStrategy(client=client_org)
+    strategy.zoho = AsyncMock()
     strategy.zoho.fetch_active_contacts = AsyncMock(return_value=[])
 
     # 2. First Run (Initial Staging)

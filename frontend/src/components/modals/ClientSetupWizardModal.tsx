@@ -4,7 +4,6 @@ import { useAutomation } from '../../context/AutomationContext';
 import { fetchAccountingCatalog, getAccountingOAuthAuthorizeUrl } from '../../lib/api';
 import type {
   IngestionPipeline,
-  StarterRecipe,
   AccountingSoftware,
   OrganizationTeamMember,
   AccountingSection,
@@ -41,238 +40,6 @@ import {
   Key,
 } from 'lucide-react';
 
-const STARTER_RECIPES: StarterRecipe[] = [
-  {
-    id: 'wholesale_trading',
-    name: 'Wholesale, Retail & Distribution',
-    icon: '🛍️',
-    tagline: 'Multi-stream AR Sales, AP Supplier Bills & Bank Rec',
-    description: 'Automatic ingestion of daily POS tally slips, counter sales, China/supplier vendor bills, and monthly bank statement reconciliation.',
-    defaultVolume: '1,200+ Docs / mo',
-    currency: 'GHS',
-    pipelines: [
-      {
-        id: 'p_ar_invoices',
-        name: 'Sales Invoices & Counter Delivery Slips',
-        section: 'AR',
-        entity_type: 'ar_sales_invoice',
-        source_type: 'google_drive',
-        source_identifier: '',
-        default_account_code: '4000 - Commercial Sales Revenue',
-        auto_post_to_zoho: false,
-        trigger_type: 'scheduled_cron',
-        cron_schedule_human: 'Daily at 8:00 PM',
-        cron_expression: '0 20 * * *',
-      },
-      {
-        id: 'p_ar_payments',
-        name: 'Customer MoMo & Wire Proof of Payments',
-        section: 'AR',
-        entity_type: 'ar_customer_payment',
-        source_type: 'email',
-        source_identifier: '',
-        default_account_code: '1001 - Main Bank / Clearing Account',
-        auto_post_to_zoho: false,
-        trigger_type: 'realtime_webhook',
-      },
-      {
-        id: 'p_ap_bills',
-        name: 'Vendor & Supplier Bills',
-        section: 'AP',
-        entity_type: 'ap_vendor_bill',
-        source_type: 'google_drive',
-        source_identifier: '',
-        default_account_code: '5000 - Cost of Goods Sold (Inventory)',
-        auto_post_to_zoho: false,
-        trigger_type: 'scheduled_cron',
-        cron_schedule_human: 'Daily at 8:00 PM',
-        cron_expression: '0 20 * * *',
-      },
-      {
-        id: 'p_bank_rec',
-        name: 'Bank Statements & Feeds',
-        section: 'BANK',
-        entity_type: 'bank_statement',
-        source_type: 'onedrive',
-        source_identifier: '',
-        default_account_code: '1001 - Main Operating Bank Account',
-        auto_post_to_zoho: false,
-        trigger_type: 'scheduled_cron',
-        cron_schedule_human: '1st of Month at 9:00 AM',
-        cron_expression: '0 9 1 * *',
-      },
-    ],
-    blueprints: [
-      { title: 'Multi-Channel Ingestion', desc: 'Active ingestion across Drive, Email, and OneDrive', status: 'active' },
-      { title: 'Accounting Contract Validator', desc: 'Strict entity-driven schema checks & anomaly engine', status: 'active' },
-      { title: 'Review Ledger & Posting', desc: 'Staging ledger with draft creation to accounting', status: 'active' },
-    ],
-  },
-  {
-    id: 'hospitality_services',
-    name: 'Commercial Laundry & Hospitality',
-    icon: '🧺',
-    tagline: 'Handwritten Slip OCR Vision & Detergent AP Bills',
-    description: 'Physical handwritten pickup/delivery slip OCR vision, linen loss reconciliation, supplier detergent bills, and Zoho draft billing.',
-    defaultVolume: '350+ Slips / mo',
-    currency: 'GHS',
-    pipelines: [
-      {
-        id: 'p_laundry_slips',
-        name: 'Daily Pickup & Delivery Slips',
-        section: 'AR',
-        entity_type: 'ar_sales_invoice',
-        source_type: 'google_drive',
-        source_identifier: '',
-        default_account_code: '4001 - Commercial Laundry Revenue',
-        auto_post_to_zoho: false,
-        trigger_type: 'scheduled_cron',
-        cron_schedule_human: 'Daily at 8:00 PM',
-        cron_expression: '0 20 * * *',
-      },
-      {
-        id: 'p_laundry_detergent_bills',
-        name: 'Chemical & Detergent Supplier Bills',
-        section: 'AP',
-        entity_type: 'ap_vendor_bill',
-        source_type: 'google_drive',
-        source_identifier: '',
-        default_account_code: '5002 - Cleaning Supplies & Detergents',
-        auto_post_to_zoho: false,
-        trigger_type: 'scheduled_cron',
-        cron_schedule_human: 'Daily at 8:00 PM',
-        cron_expression: '0 20 * * *',
-      },
-    ],
-    blueprints: [
-      { title: 'Handwritten Slip Vision OCR', desc: 'Gemini 3.6 Flash structured JSON extraction on daily slips', status: 'active' },
-      { title: 'Loss Reconciler', desc: 'Calculates pickup vs delivery discrepancies and billing summaries', status: 'active' },
-      { title: 'Draft Invoicing', desc: 'Draft invoice generation for approved line items', status: 'active' },
-    ],
-  },
-  {
-    id: 'real_estate_management',
-    name: 'Real Estate & Property Management',
-    icon: '🏢',
-    tagline: 'Tenant Rent Invoices, MoMo Receipts & Utility Bills',
-    description: 'Automated tenant rent receipt processing, recurring billing, shared utility cost allocation, and late notice dispatch.',
-    defaultVolume: '85+ Units / mo',
-    currency: 'GHS',
-    pipelines: [
-      {
-        id: 'p_prop_rent',
-        name: 'Tenant Rent Receipts & Invoices',
-        section: 'AR',
-        entity_type: 'ar_sales_invoice',
-        source_type: 'google_drive',
-        source_identifier: '',
-        default_account_code: '4002 - Rental Income',
-        auto_post_to_zoho: false,
-        trigger_type: 'scheduled_cron',
-        cron_schedule_human: '1st of Month at 9:00 AM',
-        cron_expression: '0 9 1 * *',
-      },
-      {
-        id: 'p_prop_momo',
-        name: 'Tenant MoMo Payment Proofs',
-        section: 'AR',
-        entity_type: 'ar_customer_payment',
-        source_type: 'email',
-        source_identifier: '',
-        default_account_code: '1002 - Mobile Money Merchant Account',
-        auto_post_to_zoho: false,
-        trigger_type: 'realtime_webhook',
-      },
-      {
-        id: 'p_prop_utilities',
-        name: 'Shared Utility & Electricity Bills',
-        section: 'AP',
-        entity_type: 'ap_vendor_bill',
-        source_type: 'google_drive',
-        source_identifier: '',
-        default_account_code: '5004 - Utilities Expense (Electricity & Water)',
-        auto_post_to_zoho: false,
-        trigger_type: 'scheduled_cron',
-        cron_schedule_human: 'Daily at 8:00 PM',
-        cron_expression: '0 20 * * *',
-      },
-    ],
-    blueprints: [
-      { title: 'Rent Receipt OCR Ingestion', desc: 'Extract tenant mobile money / bank transfer receipts', status: 'active' },
-      { title: 'Utility Apportionment', desc: 'Apportion shared water/power bills across occupied units', status: 'in_progress' },
-      { title: 'Tenant Monthly Invoicing', desc: 'Generate tenant invoices with automated email/SMS dispatch', status: 'queued' },
-    ],
-  },
-  {
-    id: 'financial_advisory',
-    name: 'Asset Management & Advisory',
-    icon: '⚡',
-    tagline: 'Advisory Billing, Multi-Currency Bank Rec & Journals',
-    description: 'Multi-currency PDF bank statement parsing, automated chart of accounts matching, and journal batch posting.',
-    defaultVolume: '1,500+ Tx / mo',
-    currency: 'USD',
-    pipelines: [
-      {
-        id: 'p_fin_retainer',
-        name: 'Advisory Retainer Invoices',
-        section: 'AR',
-        entity_type: 'ar_sales_invoice',
-        source_type: 'google_drive',
-        source_identifier: '',
-        default_account_code: '4005 - Retainer Advisory Fees',
-        auto_post_to_zoho: false,
-        trigger_type: 'scheduled_cron',
-        cron_schedule_human: '1st of Month at 9:00 AM',
-        cron_expression: '0 9 1 * *',
-      },
-      {
-        id: 'p_fin_bank',
-        name: 'Multi-Currency Bank Statements',
-        section: 'BANK',
-        entity_type: 'bank_statement',
-        source_type: 'onedrive',
-        source_identifier: '',
-        default_account_code: '1005 - USD Corporate Checking',
-        auto_post_to_zoho: false,
-        trigger_type: 'scheduled_cron',
-        cron_schedule_human: 'Daily at 8:00 PM',
-        cron_expression: '0 20 * * *',
-      },
-      {
-        id: 'p_fin_journal',
-        name: 'Manual Journals & Accruals',
-        section: 'GL',
-        entity_type: 'gl_journal',
-        source_type: 'manual',
-        source_identifier: '',
-        default_account_code: '9000 - General Ledger Accruals',
-        auto_post_to_zoho: false,
-        trigger_type: 'manual_only',
-      },
-    ],
-    blueprints: [
-      { title: 'Bank Statement PDF Parser', desc: 'Extract structured transactions from multi-bank statements', status: 'active' },
-      { title: 'AI Categorization', desc: 'Fuzzy-match chart of accounts and assign expense categories', status: 'in_progress' },
-      { title: 'Journal Batch Poster', desc: 'Post balanced double-entry journals into accounting API', status: 'queued' },
-    ],
-  },
-  {
-    id: 'custom_modular',
-    name: 'Custom Clean Organization',
-    icon: '🏢',
-    tagline: 'Start with Blank Setup (Add Streams Manually in Workspace)',
-    description: 'Register client organization details first, and build customized ingestion streams post-onboarding using the Pipeline Setup Wizard.',
-    defaultVolume: 'Flexible',
-    currency: 'GHS',
-    pipelines: [],
-    blueprints: [
-      { title: 'Source Ingestion', desc: 'Configured pipeline streams', status: 'active' },
-      { title: 'Contract Validation', desc: 'Strict field checks', status: 'in_progress' },
-      { title: 'Accounting Posting', desc: 'Automated entry synchronization', status: 'queued' },
-    ],
-  },
-];
-
 export const ClientSetupWizardModal: React.FC = () => {
   const { isWizardOpen, setIsWizardOpen, createClientFromWizard, wizardDraft, saveWizardDraft, clearWizardDraft } = useClient();
   const { setActiveTab, addLog } = useAutomation();
@@ -281,8 +48,7 @@ export const ClientSetupWizardModal: React.FC = () => {
 
   // Step 1: Organization Profile State
   const [name, setName] = useState<string>('');
-  const [selectedRecipe, setSelectedRecipe] = useState<string>('wholesale_trading');
-  const [icon, setIcon] = useState<string>('🛍️');
+  const [icon, setIcon] = useState<string>('🏢');
   const [currency, setCurrency] = useState<string>('GHS');
   const [projectedVolume, setProjectedVolume] = useState<string>('1,200+ Docs / mo');
   const [description, setDescription] = useState<string>('');
@@ -323,45 +89,16 @@ export const ClientSetupWizardModal: React.FC = () => {
   const [newMemberPhone, setNewMemberPhone] = useState<string>('');
   const [newMemberRole, setNewMemberRole] = useState<OrganizationTeamMember['role']>('Financial_Controller');
 
-  // Step 4: Starter Pipelines State
-  const [configuredPipelines, setConfiguredPipelines] = useState<IngestionPipeline[]>(STARTER_RECIPES[0].pipelines);
-
-  // Step 4: Custom Stream Creator State
-  const [isAddingCustomStream, setIsAddingCustomStream] = useState<boolean>(false);
-  const [customStreamName, setCustomStreamName] = useState<string>('');
-  const [customStreamSection, setCustomStreamSection] = useState<AccountingSection>('AR');
-  const [customStreamEntity, setCustomStreamEntity] = useState<AccountingEntityType>('ar_sales_invoice');
-  const [customStreamSource, setCustomStreamSource] = useState<'google_drive' | 'onedrive' | 'email' | 'bank_feed' | 'manual' | 'webhook' | 'whatsapp'>('google_drive');
-  const [customStreamSchedule, setCustomStreamSchedule] = useState<string>('Daily at 8:00 PM');
+  // Initial Pipelines State (defaults to empty: unpurchased agents will not appear)
+  const [configuredPipelines, setConfiguredPipelines] = useState<IngestionPipeline[]>([]);
 
   // Loading & Submission State
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
-
-  const handleAddCustomStream = () => {
-    if (!customStreamName.trim()) return;
-    const newPipeline: IngestionPipeline = {
-      id: `p_custom_${Date.now()}`,
-      name: customStreamName.trim(),
-      section: customStreamSection,
-      entity_type: customStreamEntity,
-      source_type: customStreamSource,
-      source_identifier: '',
-      default_account_code: '',
-      auto_post_to_zoho: false,
-      trigger_type: customStreamSchedule.includes('Real-time') ? 'realtime_webhook' : 'scheduled_cron',
-      cron_schedule_human: customStreamSchedule,
-      cron_expression: customStreamSchedule.includes('1st of Month') ? '0 9 1 * *' : '0 20 * * *',
-    };
-    setConfiguredPipelines([...configuredPipelines, newPipeline]);
-    setCustomStreamName('');
-    setIsAddingCustomStream(false);
-  };
 
   // Initialize or resume draft
   useEffect(() => {
     if (wizardDraft) {
       if (wizardDraft.name !== undefined) setName(wizardDraft.name);
-      if (wizardDraft.selectedRecipe) setSelectedRecipe(wizardDraft.selectedRecipe);
       if (wizardDraft.icon !== undefined) setIcon(wizardDraft.icon);
       if (wizardDraft.currency !== undefined) setCurrency(wizardDraft.currency);
       if (wizardDraft.projectedVolume !== undefined) setProjectedVolume(wizardDraft.projectedVolume);
@@ -377,7 +114,7 @@ export const ClientSetupWizardModal: React.FC = () => {
       if (wizardDraft.confidenceThreshold !== undefined) setConfidenceThreshold(wizardDraft.confidenceThreshold);
       if (wizardDraft.enableSheetsSync !== undefined) setEnableSheetsSync(wizardDraft.enableSheetsSync);
       if (wizardDraft.notificationEmail !== undefined) setNotificationEmail(wizardDraft.notificationEmail);
-      if (wizardDraft.currentStep !== undefined) setCurrentStep(Math.min(wizardDraft.currentStep, 4));
+      if (wizardDraft.currentStep !== undefined) setCurrentStep(Math.min(wizardDraft.currentStep, 3));
     }
   }, [wizardDraft]);
 
@@ -385,7 +122,6 @@ export const ClientSetupWizardModal: React.FC = () => {
   const syncDraft = (overrideStep?: number) => {
     saveWizardDraft({
       name,
-      selectedRecipe,
       icon,
       currency,
       projectedVolume,
@@ -409,36 +145,14 @@ export const ClientSetupWizardModal: React.FC = () => {
     if (confirm('Are you sure you want to discard your draft and start fresh?')) {
       clearWizardDraft();
       setName('');
-      setSelectedRecipe('wholesale_trading');
-      setIcon('🛍️');
+      setIcon('🏢');
       setCurrency('GHS');
       setProjectedVolume('1,200+ Docs / mo');
       setDescription('');
       setAccountingSoftware('zoho_books');
       setZohoOrgId('');
-      setConfiguredPipelines([...STARTER_RECIPES[0].pipelines]);
-      setCurrentStep(1);
-    }
-  };
-
-  // Handle Recipe Change
-  const handleSelectRecipe = (recipeId: string) => {
-    // If clicking the already selected recipe, unselect it and start blank
-    if (selectedRecipe === recipeId) {
-      setSelectedRecipe('');
       setConfiguredPipelines([]);
-      return;
-    }
-
-    const recipe = STARTER_RECIPES.find((p) => p.id === recipeId);
-    if (!recipe) return;
-    setSelectedRecipe(recipe.id);
-    setIcon(recipe.icon);
-    setConfiguredPipelines([...recipe.pipelines]);
-    setProjectedVolume(recipe.defaultVolume);
-    setCurrency(recipe.currency);
-    if (!description || description === STARTER_RECIPES.find((p) => p.id === selectedRecipe)?.description) {
-      setDescription(recipe.description);
+      setCurrentStep(1);
     }
   };
 
@@ -497,7 +211,7 @@ export const ClientSetupWizardModal: React.FC = () => {
   };
 
   const handleNextStep = () => {
-    const nextStep = Math.min(currentStep + 1, 4);
+    const nextStep = Math.min(currentStep + 1, 3);
     syncDraft(nextStep);
     setCurrentStep(nextStep);
   };
@@ -512,9 +226,8 @@ export const ClientSetupWizardModal: React.FC = () => {
     if (!name.trim()) return;
     setIsSubmitting(true);
     try {
-      const currentRecipe = STARTER_RECIPES.find((p) => p.id === selectedRecipe);
       const currentPlatform = ACCOUNTING_PLATFORMS.find((p) => p.id === accountingSoftware);
-      const blueprints = currentRecipe?.blueprints || [
+      const blueprints = [
         { title: 'Source Ingestion', desc: 'Modular multi-pipeline streams', status: 'active' },
         { title: 'AI Extraction', desc: 'Custom vision models for document extraction', status: 'in_progress' },
         { title: 'Accounting Posting Engine', desc: 'Sync approved transactions into accounting platform', status: 'queued' },
@@ -522,19 +235,20 @@ export const ClientSetupWizardModal: React.FC = () => {
 
       await createClientFromWizard({
         name: name.trim(),
-        industry: currentRecipe?.name || 'Financial & Professional Services',
+        industry: 'Financial & Professional Services',
         icon: icon || '🏢',
         status: 'dev',
         status_text: 'In Development',
-        description: description.trim() || currentRecipe?.description,
+        description: description.trim() || 'Client organization workspace',
         accounting_software: accountingSoftware,
-        source_type: configuredPipelines[0]?.source_type || 'google_drive',
+        source_type: 'google_drive',
         source_email: `${name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}@inbound.service4gh.com`,
         zoho_org_id: zohoOrgId,
         currency,
         projectedMonthlyVolume: projectedVolume,
         blueprints,
-        pipelines: configuredPipelines,
+        pipelines: [],
+        agents: [],
         team_members: teamMembers,
         active_integrations: [
           'Gemini Vision',
@@ -556,7 +270,7 @@ export const ClientSetupWizardModal: React.FC = () => {
         },
       });
 
-      addLog('success', `🎉 Client organization "${name}" registered successfully with ${configuredPipelines.length} initial ingestion pipelines!`);
+      addLog('success', `Client organization "${name}" registered successfully!`);
       clearWizardDraft();
       setIsWizardOpen(false);
       setActiveTab('workspace');
@@ -573,7 +287,6 @@ export const ClientSetupWizardModal: React.FC = () => {
     { num: 1, title: 'Organization Profile', icon: Building2 },
     { num: 2, title: 'Target Accounting System', icon: Sliders },
     { num: 3, title: 'AI & Review Guardrails', icon: Sparkles },
-    { num: 4, title: 'Starter Streams & Launch', icon: ShieldCheck },
   ];
 
   return (
@@ -592,7 +305,7 @@ export const ClientSetupWizardModal: React.FC = () => {
                   New Client Organization Onboarding
                 </h2>
                 <span className="text-[10px] bg-[#F0F9FF] border border-[#BAE6FD] text-[#0284C7] font-mono px-2 py-0.5 rounded-full font-bold">
-                  Step {currentStep} of 4
+                  Step {currentStep} of 3
                 </span>
               </div>
               <p className="text-xs text-[#64748B]">
@@ -1241,315 +954,6 @@ export const ClientSetupWizardModal: React.FC = () => {
             </div>
           )}
 
-          {/* STEP 4: Starter Pipeline Streams Preset & Launch */}
-          {currentStep === 4 && (
-            <div className="space-y-6 animate-in fade-in">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                    <Layers className="w-4 h-4 text-sky-400" />
-                    <span>Choose Starter Pipeline Stream Preset</span>
-                  </h3>
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    Choose a starter recipe to pre-initialize standard ingestion streams, or click to unselect and start blank.
-                  </p>
-                </div>
-                {selectedRecipe && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedRecipe('');
-                      setConfiguredPipelines([]);
-                    }}
-                    className="self-start sm:self-auto inline-flex items-center gap-1.5 text-xs font-semibold text-slate-300 hover:text-white bg-slate-900 hover:bg-slate-800 border border-slate-700 hover:border-slate-600 px-3 py-1.5 rounded-lg transition cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5 text-slate-400" />
-                    <span>Unselect Preset (Start Blank)</span>
-                  </button>
-                )}
-              </div>
-
-              {/* Starter Recipe Picker */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {STARTER_RECIPES.map((recipe) => {
-                  const isSelected = selectedRecipe === recipe.id;
-                  return (
-                    <button
-                      key={recipe.id}
-                      type="button"
-                      onClick={() => handleSelectRecipe(recipe.id)}
-                      className={`p-4 rounded-xl border text-left transition cursor-pointer flex flex-col justify-between space-y-2 group ${
-                        isSelected
-                          ? 'bg-sky-950/70 border-sky-500 shadow-lg shadow-sky-500/10 ring-1 ring-sky-500/40'
-                          : 'bg-slate-950/60 border-slate-800 hover:border-slate-700'
-                      }`}
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <span className="text-2xl">{recipe.icon}</span>
-                          <div>
-                            <span className="text-xs font-bold text-white block">{recipe.name}</span>
-                            <span className="text-[10px] text-sky-400 font-medium">{recipe.tagline}</span>
-                          </div>
-                        </div>
-                        {isSelected ? (
-                          <span className="inline-flex items-center gap-1 text-[10px] font-bold text-sky-300 bg-sky-950/90 border border-sky-500/50 px-2 py-0.5 rounded-full shrink-0">
-                            <span>✓ Selected</span>
-                            <span className="text-slate-400 font-normal hidden sm:inline">(click to unselect)</span>
-                          </span>
-                        ) : (
-                          <span className="text-[10px] text-slate-500 opacity-0 group-hover:opacity-100 transition shrink-0">
-                            Click to select
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-[11px] text-slate-400 line-clamp-2">
-                        {recipe.description}
-                      </p>
-                      <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between text-[10px] text-slate-500 font-mono">
-                        <span>{recipe.pipelines.length} Ingestion Streams</span>
-                        <span className="text-slate-300 font-bold">{recipe.defaultVolume}</span>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Summary of Starter Streams & Custom Stream Studio */}
-              <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-3">
-                <div className="flex items-center justify-between flex-wrap gap-2">
-                  <span className="text-xs font-bold text-white flex items-center gap-1.5">
-                    <Layers className="w-4 h-4 text-sky-400" />
-                    <span>Initial Ingestion Streams to be Initialized ({configuredPipelines.length})</span>
-                  </span>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <button
-                      type="button"
-                      onClick={() => setIsAddingCustomStream(!isAddingCustomStream)}
-                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-sky-400 hover:text-white bg-sky-950/60 hover:bg-sky-900/80 border border-sky-500/40 px-2.5 py-1 rounded-lg transition cursor-pointer"
-                    >
-                      <Plus className="w-3 h-3" />
-                      <span>{isAddingCustomStream ? 'Close Form' : '+ Add Custom Stream'}</span>
-                    </button>
-                    {configuredPipelines.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setConfiguredPipelines([])}
-                        className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-400 hover:text-rose-400 bg-slate-900 border border-slate-800 px-2 py-1 rounded-lg transition cursor-pointer"
-                        title="Remove all suggested streams to start from scratch"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                        <span>Clear All</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const recipe = STARTER_RECIPES.find((p) => p.id === selectedRecipe);
-                        if (recipe) setConfiguredPipelines([...recipe.pipelines]);
-                      }}
-                      className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-400 hover:text-slate-200 bg-slate-900 border border-slate-800 px-2 py-1 rounded-lg transition cursor-pointer"
-                      title="Restore suggested streams from selected template"
-                    >
-                      <RotateCcw className="w-3 h-3" />
-                      <span>Reset Recipe</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Inline Custom Stream Creator Form */}
-                {isAddingCustomStream && (
-                  <div className="bg-slate-900/90 border border-sky-500/30 rounded-xl p-3.5 space-y-3 animate-in fade-in">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-sky-300 flex items-center gap-1.5">
-                        <Sparkles className="w-3.5 h-3.5 text-sky-400" />
-                        <span>Create Custom Ingestion Stream</span>
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      {/* Stream Name */}
-                      <div className="sm:col-span-2 space-y-1">
-                        <label className="text-[11px] font-bold text-slate-300">Stream Name *</label>
-                        <input
-                          type="text"
-                          value={customStreamName}
-                          onChange={(e) => setCustomStreamName(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' && customStreamName.trim()) {
-                              e.preventDefault();
-                              handleAddCustomStream();
-                            }
-                          }}
-                          placeholder="e.g. Counter Cash Delivery Slips, Branch 2 AP Bills..."
-                          className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-sky-500"
-                        />
-                      </div>
-
-                      {/* Accounting Section */}
-                      <div className="space-y-1">
-                        <label className="text-[11px] font-bold text-slate-300">Accounting Section</label>
-                        <select
-                          value={customStreamSection}
-                          onChange={(e) => {
-                            const sec = e.target.value as AccountingSection;
-                            setCustomStreamSection(sec);
-                            if (sec === 'AR') setCustomStreamEntity('ar_sales_invoice');
-                            else if (sec === 'AP') setCustomStreamEntity('ap_vendor_bill');
-                            else if (sec === 'BANK') setCustomStreamEntity('bank_statement');
-                            else if (sec === 'GL') setCustomStreamEntity('gl_journal');
-                          }}
-                          className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none focus:border-sky-500 cursor-pointer"
-                        >
-                          <option value="AR">AR - Accounts Receivable (Sales / Income)</option>
-                          <option value="AP">AP - Accounts Payable (Bills / Expenses)</option>
-                          <option value="BANK">BANK - Bank Feeds &amp; Statements</option>
-                          <option value="GL">GL - General Ledger Journals</option>
-                        </select>
-                      </div>
-
-                      {/* Target Entity */}
-                      <div className="space-y-1">
-                        <label className="text-[11px] font-bold text-slate-300">Target Accounting Entity</label>
-                        <select
-                          value={customStreamEntity}
-                          onChange={(e) => setCustomStreamEntity(e.target.value as AccountingEntityType)}
-                          className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none focus:border-sky-500 cursor-pointer"
-                        >
-                          {customStreamSection === 'AR' && (
-                            <>
-                              <option value="ar_sales_invoice">Sales Invoice (Customer Invoice)</option>
-                              <option value="ar_customer_payment">Customer Payment Receipt</option>
-                              <option value="ar_credit_note">Credit Note / Return</option>
-                              <option value="ar_estimate">Sales Estimate / Quote</option>
-                            </>
-                          )}
-                          {customStreamSection === 'AP' && (
-                            <>
-                              <option value="ap_vendor_bill">Vendor / Supplier Bill</option>
-                              <option value="ap_vendor_payment">Vendor Payment Voucher</option>
-                              <option value="ap_direct_expense">Direct Expense / Petty Cash</option>
-                              <option value="ap_purchase_order">Purchase Order</option>
-                            </>
-                          )}
-                          {customStreamSection === 'BANK' && (
-                            <>
-                              <option value="bank_statement">Bank Statement / Feed</option>
-                              <option value="momo_statement">Mobile Money (MoMo) Statement</option>
-                            </>
-                          )}
-                          {customStreamSection === 'GL' && (
-                            <>
-                              <option value="gl_journal">General Ledger Manual Journal</option>
-                            </>
-                          )}
-                        </select>
-                      </div>
-
-                      {/* Ingestion Source Channel */}
-                      <div className="space-y-1">
-                        <label className="text-[11px] font-bold text-slate-300">Ingestion Channel</label>
-                        <select
-                          value={customStreamSource}
-                          onChange={(e) => setCustomStreamSource(e.target.value as any)}
-                          className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none focus:border-sky-500 cursor-pointer"
-                        >
-                          <option value="google_drive">Google Drive Folder</option>
-                          <option value="email">Dedicated Inbound Email</option>
-                          <option value="onedrive">OneDrive / SharePoint</option>
-                          <option value="webhook">Real-Time Ingest Webhook</option>
-                          <option value="manual">Manual Batch Upload</option>
-                        </select>
-                      </div>
-
-                      {/* Schedule */}
-                      <div className="space-y-1">
-                        <label className="text-[11px] font-bold text-slate-300">Trigger Frequency</label>
-                        <select
-                          value={customStreamSchedule}
-                          onChange={(e) => setCustomStreamSchedule(e.target.value)}
-                          className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none focus:border-sky-500 cursor-pointer"
-                        >
-                          <option value="Daily at 8:00 PM">Daily at 8:00 PM</option>
-                          <option value="Daily at 6:00 AM">Daily at 6:00 AM</option>
-                          <option value="1st of Month at 9:00 AM">1st of Month at 9:00 AM</option>
-                          <option value="Real-time Webhook">Real-time Webhook</option>
-                          <option value="Manual On-Demand">Manual On-Demand</option>
-                        </select>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center justify-end gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => setIsAddingCustomStream(false)}
-                        className="text-xs text-slate-400 hover:text-white px-3 py-1.5 rounded-lg transition cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleAddCustomStream}
-                        disabled={!customStreamName.trim()}
-                        className="inline-flex items-center gap-1 bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-xs font-bold px-3.5 py-1.5 rounded-lg transition cursor-pointer shadow"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>Add Stream</span>
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {configuredPipelines.length > 0 ? (
-                  <div className="space-y-2">
-                    {configuredPipelines.map((p, idx) => (
-                      <div
-                        key={p.id || idx}
-                        className="flex items-center justify-between bg-slate-900/90 border border-slate-800 hover:border-slate-700 rounded-lg p-2.5 text-xs transition"
-                      >
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-sky-950 border border-sky-500/30 text-sky-300 uppercase">
-                            {p.section}
-                          </span>
-                          <span className="font-semibold text-white">{p.name}</span>
-                          <span className="text-[11px] text-slate-400">
-                            → Target: <code className="text-sky-300 font-mono text-[10px]">{p.entity_type}</code>
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-2.5 shrink-0">
-                          <span className="text-[10px] text-slate-500 font-mono">
-                            {p.trigger_type === 'realtime_webhook' ? '⚡ Real-time' : '⏰ ' + (p.cron_schedule_human || 'Daily')}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => setConfiguredPipelines(configuredPipelines.filter((_, i) => i !== idx))}
-                            className="text-slate-500 hover:text-rose-400 hover:bg-rose-950/50 p-1 rounded-lg transition cursor-pointer"
-                            title="Delete this stream"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="p-4 bg-slate-900/40 rounded-xl border border-dashed border-slate-800 text-center space-y-1.5">
-                    <p className="text-xs text-slate-300 font-semibold">No Ingestion Streams Configured (0)</p>
-                    <p className="text-[11px] text-slate-500">
-                      You can add custom streams with "+ Add Custom Stream" above, or launch a blank client and build streams anytime in the Client Workspace.
-                    </p>
-                  </div>
-                )}
-
-                <div className="p-3 bg-sky-950/30 border border-sky-500/30 rounded-lg text-xs text-slate-300 flex items-start gap-2">
-                  <Info className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
-                  <span>
-                    💡 <strong>Note on Channel Ingestion:</strong> After creating this client, you can open any stream card in the Client Workspace to link its dedicated Google Drive folder ID, email alias, or webhook and test connectivity with 1 click.
-                  </span>
-                </div>
-              </div>
-            </div>
-          )}
         </div>
 
         {/* Footer Navigation Actions */}
@@ -1579,7 +983,7 @@ export const ClientSetupWizardModal: React.FC = () => {
               Save Draft &amp; Exit
             </button>
 
-            {currentStep < 4 ? (
+            {currentStep < 3 ? (
               <button
                 type="button"
                 onClick={handleNextStep}
