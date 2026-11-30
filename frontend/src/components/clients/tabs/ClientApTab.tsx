@@ -12,6 +12,7 @@ import {
   createClientTransaction,
   triggerApPipeline,
   uploadVendorInvoiceToFApAgent,
+  downloadClientWhtSchedule,
 } from '../../../lib/api';
 import { formatCurrency, downloadTxt } from '../../../lib/utils';
 import {
@@ -223,6 +224,33 @@ export const ClientApTab: React.FC = () => {
       setRunResult({ status: 'FAILED', message: err.message });
     } finally {
       setIsRunning(false);
+    }
+  };
+
+  const [isDownloadingWht, setIsDownloadingWht] = useState(false);
+
+  const handleDownloadWhtSchedule = async () => {
+    if (!currentClient?.id) return;
+    setIsDownloadingWht(true);
+    try {
+      const mIdx = MONTHS.indexOf(selectedMonth);
+      const mStr = String(mIdx !== -1 ? mIdx + 1 : 1).padStart(2, '0');
+      const periodStr = `${selectedYear}-${mStr}`;
+      const blob = await downloadClientWhtSchedule(currentClient.id, periodStr);
+      const downloadUrl = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = downloadUrl;
+      const cleanName = (currentClient.name || 'client').replace(/[^a-zA-Z0-9]/g, '_');
+      a.download = `GRA_WHT_Schedule_${cleanName}_${periodStr}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.URL.revokeObjectURL(downloadUrl);
+      addLog('info', `Downloaded Ghana GRA Withholding Tax Schedule for ${selectedMonth} ${selectedYear}.`);
+    } catch (err: any) {
+      alert(`WHT Schedule Export error: ${err.message}`);
+    } finally {
+      setIsDownloadingWht(false);
     }
   };
 
@@ -988,6 +1016,17 @@ export const ClientApTab: React.FC = () => {
           >
             <Plus className="w-3.5 h-3.5" />
             <span>Add Vendor Bill</span>
+          </button>
+
+          {/* Download Ghana GRA WHT Schedule CSV */}
+          <button
+            onClick={handleDownloadWhtSchedule}
+            disabled={isDownloadingWht}
+            className="flex items-center gap-1.5 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-semibold px-3 py-1.5 rounded-xl shadow-xs transition cursor-pointer"
+            title="Download Ghana Revenue Authority (GRA) Monthly WHT Return Schedule under Act 896"
+          >
+            <Download className={`w-3.5 h-3.5 text-emerald-600 ${isDownloadingWht ? 'animate-bounce' : ''}`} />
+            <span className="hidden sm:inline">GRA WHT Schedule</span>
           </button>
 
           {/* Purge File */}

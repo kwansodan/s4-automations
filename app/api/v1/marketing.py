@@ -65,8 +65,9 @@ class UpdateSubscriberRequest(BaseModel):
 class LeadCaptureRequest(BaseModel):
     full_name: str = Field(..., description="Lead contact name")
     email: str = Field(..., description="Work email address")
-    company_name: str = Field(..., description="Company or accounting firm name")
-    phone_or_whatsapp: Optional[str] = None
+    phone_or_whatsapp: Optional[str] = Field(default=None, description="WhatsApp or mobile phone number")
+    interested_agent: Optional[str] = Field(default="f-ap", description="Stock agent ID or slug, e.g. f-ap, ar, gl-close")
+    company_name: Optional[str] = Field(default="Independent / Private Client", description="Company or accounting practice name")
     accounting_firm: bool = Field(default=False)
     client_count_estimate: Optional[str] = Field(default="1-5")
     primary_accounting_software: Optional[str] = Field(default="zoho_books")
@@ -83,12 +84,13 @@ class PublicSandboxOcrRequest(BaseModel):
 class InstantPilotSignupRequest(BaseModel):
     full_name: str = Field(..., description="Managing Director or Controller name")
     email: str = Field(..., description="Work email address")
-    company_name: str = Field(..., description="Company or accounting firm display name")
+    company_name: Optional[str] = Field(default=None, description="Company or accounting firm display name")
     phone_or_whatsapp: Optional[str] = Field(default=None, description="WhatsApp or Mobile phone")
     accounting_firm: bool = Field(default=False, description="True if accounting practice managing clients")
     primary_accounting_software: Optional[str] = Field(default="zoho_books", description="zoho_books, odoo, quickbooks, xero")
     industry: Optional[str] = Field(default="General Business", description="e.g. Construction, Logistics, Supermarkets")
     client_count_estimate: Optional[str] = Field(default="1-5")
+    interested_agent: Optional[str] = Field(default="f-ap", description="Target agent code, e.g. f-ap")
 
 
 
@@ -406,18 +408,31 @@ async def capture_public_lead(
     Public endpoint for demo bookings and free automation audits.
     Stores the lead, auto-enrolls in audience, and notifies the team.
     """
+    agent_slug = (payload.interested_agent or "f-ap").strip().lower()
+    agent_name_map = {
+        "f-ap": "Forwarding Accounts Payable (F-AP) Agent",
+        "ar": "Daily Accounts Receivable Agent (AR)",
+        "gl-close": "General Ledger Closing Accountant Agent",
+        "financial-reporting": "Financial Reporting & Disclosures Agent",
+    }
+    agent_display = agent_name_map.get(agent_slug, "Forwarding Accounts Payable (F-AP) Agent")
+    company_label = (payload.company_name or "Independent / Private Client").strip()
+
     lead = MarketingLead(
         full_name=payload.full_name.strip(),
         email=payload.email.strip().lower(),
-        phone_or_whatsapp=payload.phone_or_whatsapp,
-        company_name=payload.company_name.strip(),
+        phone_or_whatsapp=payload.phone_or_whatsapp.strip() if payload.phone_or_whatsapp else None,
+        company_name=company_label,
         accounting_firm=payload.accounting_firm,
         client_count_estimate=payload.client_count_estimate,
         primary_accounting_software=payload.primary_accounting_software,
         biggest_headache=payload.biggest_headache,
         status="NEW",
         source="landing_page_demo",
-        metadata_json={},
+        metadata_json={
+            "interested_agent": agent_slug,
+            "interested_agent_name": agent_display,
+        },
         created_at=get_utc_now(),
     )
     db.add(lead)
@@ -425,20 +440,25 @@ async def capture_public_lead(
     # Auto-add to EmailSubscriber list with tags
     existing_sub = db.exec(select(EmailSubscriber).where(EmailSubscriber.email == lead.email)).first()
     tier_type = "firm_partner" if payload.accounting_firm else "lead"
-    lead_tags = ["inbound_lead", "demo_requested", payload.primary_accounting_software or "zoho_books"]
+    lead_tags = [
+        "inbound_lead",
+        "demo_requested",
+        f"agent:{agent_slug}",
+        payload.primary_accounting_software or "zoho_books",
+    ]
 
     if existing_sub:
         current_tags = set(existing_sub.tags or [])
         current_tags.update(lead_tags)
         existing_sub.tags = list(current_tags)
-        existing_sub.company = payload.company_name
+        existing_sub.company = company_label
         existing_sub.tier = tier_type
         db.add(existing_sub)
     else:
         new_sub = EmailSubscriber(
             email=lead.email,
             name=payload.full_name,
-            company=payload.company_name,
+            company=company_label,
             role_or_title="Managing Partner" if payload.accounting_firm else "Finance Controller",
             tier=tier_type,
             tags=lead_tags,
@@ -454,32 +474,43 @@ async def capture_public_lead(
 
     # Send Notification to Internal Team via Mailjet
     admin_notify_email = settings.NOTIFICATION_EMAIL or settings.effective_root_admin_email
-    admin_subject = f"🔥 New S4 Demo Request: {payload.company_name} ({payload.full_name})"
+    admin_subject = f"🔥 New S4 Demo Request: {company_label} ({payload.full_name}) - [{agent_display}]"
+    
+    clean_digits = re.sub(r"[^\d]", "", payload.phone_or_whatsapp or "")
+    wa_link = f"https://wa.me/{clean_digits}" if clean_digits else None
+    phone_html = "Not provided"
+    if payload.phone_or_whatsapp:
+        phone_html = f"<span style='font-weight: 700; color: #0f172a;'>{payload.phone_or_whatsapp}</span>"
+        if wa_link:
+            phone_html += f" &bull; <a href='{wa_link}' target='_blank' style='color: #059669; font-weight: 600; text-decoration: underline;'>Open WhatsApp</a>"
+        phone_html += f" &bull; <a href='tel:{payload.phone_or_whatsapp}' style='color: #0284c7; text-decoration: underline;'>Call</a>"
+
     admin_html = f"""
     <div style="background-color: #f8fafc; padding: 32px 16px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
       <div style="background: #ffffff; color: #0f172a; padding: 32px; border-radius: 16px; max-width: 580px; margin: 0 auto; border: 1px solid #e2e8f0; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05);">
-        <div style="display: inline-block; padding: 4px 12px; background: #f0f9ff; border: 1px solid #bae6fd; border-radius: 9999px; color: #0284c7; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 12px;">
-          🚀 Lead Notification
+        <div style="display: inline-block; padding: 4px 12px; background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 9999px; color: #047857; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 12px;">
+          🚀 Lead Notification &bull; {agent_display}
         </div>
         <h2 style="color: #0f172a; font-size: 20px; font-weight: 700; margin: 0 0 10px 0; letter-spacing: -0.01em;">
-          New Accounting Automation Pilot Inquiry
+          New {agent_display} Pilot Inquiry
         </h2>
         <p style="font-size: 14px; line-height: 1.5; color: #475569; margin: 0 0 16px 0;">
-          A new prospect has requested a live demo from the public landing page:
+          A new prospect has requested an agent walkthrough and pilot setup:
         </p>
         
         <table style="width: 100%; border-collapse: collapse; margin: 16px 0 24px 0; font-size: 13px;">
+          <tr style="border-bottom: 1px solid #e2e8f0;"><td style="padding: 10px 0; color: #64748b; font-weight: 500;">Interested Agent:</td><td style="padding: 10px 0; font-weight: 700; color: #0284c7; text-align: right;">{agent_display}</td></tr>
           <tr style="border-bottom: 1px solid #e2e8f0;"><td style="padding: 10px 0; color: #64748b; font-weight: 500;">Full Name:</td><td style="padding: 10px 0; font-weight: 600; color: #0f172a; text-align: right;">{payload.full_name}</td></tr>
           <tr style="border-bottom: 1px solid #e2e8f0;"><td style="padding: 10px 0; color: #64748b; font-weight: 500;">Email:</td><td style="padding: 10px 0; font-weight: 600; text-align: right;"><a href="mailto:{payload.email}" style="color: #0284c7; text-decoration: none;">{payload.email}</a></td></tr>
-          <tr style="border-bottom: 1px solid #e2e8f0;"><td style="padding: 10px 0; color: #64748b; font-weight: 500;">Company / Firm:</td><td style="padding: 10px 0; font-weight: 600; color: #0f172a; text-align: right;">{payload.company_name} ({'Accounting Firm' if payload.accounting_firm else 'Single Business'})</td></tr>
-          <tr style="border-bottom: 1px solid #e2e8f0;"><td style="padding: 10px 0; color: #64748b; font-weight: 500;">WhatsApp / Phone:</td><td style="padding: 10px 0; font-weight: 600; color: #0f172a; text-align: right;">{payload.phone_or_whatsapp or 'Not provided'}</td></tr>
+          <tr style="border-bottom: 1px solid #e2e8f0;"><td style="padding: 10px 0; color: #64748b; font-weight: 500;">WhatsApp / Phone:</td><td style="padding: 10px 0; text-align: right;">{phone_html}</td></tr>
+          <tr style="border-bottom: 1px solid #e2e8f0;"><td style="padding: 10px 0; color: #64748b; font-weight: 500;">Company / Firm:</td><td style="padding: 10px 0; font-weight: 600; color: #0f172a; text-align: right;">{company_label} ({'Accounting Firm' if payload.accounting_firm else 'Single Business'})</td></tr>
           <tr style="border-bottom: 1px solid #e2e8f0;"><td style="padding: 10px 0; color: #64748b; font-weight: 500;">Target ERP:</td><td style="padding: 10px 0; font-weight: 700; color: #0284c7; text-transform: uppercase; text-align: right;">{payload.primary_accounting_software}</td></tr>
           <tr style="border-bottom: 1px solid #e2e8f0;"><td style="padding: 10px 0; color: #64748b; font-weight: 500;">Client Volume:</td><td style="padding: 10px 0; font-weight: 600; color: #0f172a; text-align: right;">{payload.client_count_estimate or '1-5'}</td></tr>
-          <tr><td style="padding: 10px 0; color: #64748b; font-weight: 500;">Pain Point:</td><td style="padding: 10px 0; font-style: italic; color: #334155; text-align: right;">{payload.biggest_headache or 'General bookkeeping automation'}</td></tr>
+          <tr><td style="padding: 10px 0; color: #64748b; font-weight: 500;">Pain Point / Notes:</td><td style="padding: 10px 0; font-style: italic; color: #334155; text-align: right;">{payload.biggest_headache or 'Immediate F-AP automated AP trial requested'}</td></tr>
         </table>
 
-        <div style="text-align: center;">
-          <a href="mailto:{payload.email}?subject=Re:%20S4%20Automations%20Demo%20for%20{payload.company_name}" style="display: inline-block; background: #0284c7; color: #ffffff; padding: 12px 26px; border-radius: 8px; text-decoration: none; font-weight: 600; font-size: 13px; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);">Reply to Prospect Now</a>
+        <div style="text-align: center; margin-top: 20px;">
+          <a href="mailto:{payload.email}?subject=Re:%20S4%20Automations%20Demo%20for%20{company_label}&body=Hi%20{payload.full_name},%0D%0A%0D%0AThank%20you%20for%20reaching%20out%20regarding%20the%20{agent_display}.%20" style="display: inline-block; background: #0284c7; color: #ffffff; padding: 12px 26px; border-radius: 8px; text-decoration: none; font-weight: 600; font-size: 13px; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);">Reply to Prospect Now</a>
         </div>
       </div>
     </div>
@@ -494,6 +525,29 @@ async def capture_public_lead(
         )
     except Exception as e:
         logger.warning(f"Failed to dispatch admin lead notification email: {e}")
+
+    # Dispatch Real-Time Telegram Alert to Platform Admin
+    try:
+        from app.services.telegram_service import TelegramService
+        tg = TelegramService()
+        tg_text = (
+            f"<b>🚀 New S4 Pilot Lead ({agent_display})</b>\n\n"
+            f"<b>Name:</b> {payload.full_name}\n"
+            f"<b>Email:</b> {payload.email}\n"
+            f"<b>Phone/WhatsApp:</b> {payload.phone_or_whatsapp or 'Not provided'}\n"
+            f"<b>Company:</b> {company_label}\n"
+            f"<b>Target ERP:</b> {payload.primary_accounting_software}\n"
+            f"<b>Agent:</b> {agent_display}"
+        )
+        if settings.TELEGRAM_BOT_TOKEN:
+            import asyncio
+            try:
+                loop = asyncio.get_running_loop()
+                loop.create_task(tg.send_message(chat_id="default", text=tg_text))
+            except RuntimeError:
+                asyncio.run(tg.send_message(chat_id="default", text=tg_text))
+    except Exception as tg_err:
+        logger.debug(f"Could not dispatch lead telegram notification: {tg_err}")
 
     # Send Welcome Auto-Responder to Prospect
     prospect_subject = "Welcome to S4 Automations - Let's Streamline Your Accounting"
@@ -799,16 +853,20 @@ async def instant_pilot_signup(
     issues a session access token, and assigns an inbound agent email in 60 seconds.
     """
     cleaned_email = payload.email.strip().lower()
-    raw_slug = re.sub(r"[^a-z0-9]", "", payload.company_name.lower())[:12] or "pilot"
-    inbound_email = f"ap-{raw_slug}@agents.service4gh.com"
+    effective_company = (payload.company_name or "").strip() or (
+        f"{payload.full_name.strip()} Advisory" if payload.accounting_firm else f"{payload.full_name.strip()} Enterprise"
+    )
+    raw_slug = re.sub(r"[^a-z0-9]", "", effective_company.lower())[:12] or "pilot"
+    target_agent = (payload.interested_agent or "f-ap").strip().lower()
+    inbound_email = f"{target_agent}-{raw_slug}@agents.service4gh.com"
 
     # 1. Check if organization exists by exact name
-    org = db.exec(select(Organization).where(Organization.name == payload.company_name.strip())).first()
+    org = db.exec(select(Organization).where(Organization.name == effective_company)).first()
     if not org:
         org_id = f"org_{raw_slug}_{uuid.uuid4().hex[:6]}"
         org = Organization(
             id=org_id,
-            name=payload.company_name.strip(),
+            name=effective_company,
             org_type="ACCOUNTING_FIRM" if payload.accounting_firm else "INDIVIDUAL_BUSINESS",
             plan_tier="firm_partner" if payload.accounting_firm else "growth_ap",
             subscription_status="TRIALING",
@@ -854,16 +912,17 @@ async def instant_pilot_signup(
         full_name=payload.full_name.strip(),
         email=cleaned_email,
         phone_or_whatsapp=payload.phone_or_whatsapp,
-        company_name=payload.company_name.strip(),
+        company_name=effective_company,
         accounting_firm=payload.accounting_firm,
         client_count_estimate=payload.client_count_estimate,
         primary_accounting_software=payload.primary_accounting_software,
-        biggest_headache="Instant self-serve trial signup",
+        biggest_headache=f"Instant pilot signup for {target_agent.upper()} agent",
         status="PILOT_ACTIVE",
         source="instant_pilot_signup",
         metadata_json={
             "organization_id": org.id,
             "inbound_email": inbound_email,
+            "interested_agent": target_agent,
             "trial_ends_at": (get_utc_now() + timedelta(days=14)).isoformat(),
         },
         created_at=get_utc_now(),
@@ -871,12 +930,12 @@ async def instant_pilot_signup(
     db.add(lead)
 
     sub = db.exec(select(EmailSubscriber).where(EmailSubscriber.email == cleaned_email)).first()
-    lead_tags = ["instant_pilot", "trialing", payload.primary_accounting_software or "zoho_books"]
+    lead_tags = ["instant_pilot", "trialing", target_agent, payload.primary_accounting_software or "zoho_books"]
     if not sub:
         sub = EmailSubscriber(
             email=cleaned_email,
             name=payload.full_name.strip(),
-            company=payload.company_name.strip(),
+            company=effective_company,
             role_or_title="Managing Partner" if payload.accounting_firm else "Finance Controller",
             tier="firm_partner" if payload.accounting_firm else "lead",
             tags=lead_tags,
@@ -896,18 +955,25 @@ async def instant_pilot_signup(
     token = AuthService._create_token(cleaned_email, role=user_profile["role"])
 
     # 5. Dispatch Telegram alert to admin channel
+    clean_digits = re.sub(r"[^0-9]", "", payload.phone_or_whatsapp or "")
+    wa_link = f"https://wa.me/{clean_digits}" if clean_digits else ""
     try:
         tg = TelegramService()
+        tg_text = (
+            f"🚀 <b>New Self-Serve Pilot Provisioned!</b>\n"
+            f"• <b>Agent:</b> {target_agent.upper()} Agent\n"
+            f"• <b>Company:</b> {effective_company}\n"
+            f"• <b>Contact:</b> {payload.full_name} ({cleaned_email})\n"
+            f"• <b>WhatsApp/Phone:</b> {payload.phone_or_whatsapp or 'Not provided'}\n"
+            f"• <b>ERP:</b> {payload.primary_accounting_software}\n"
+            f"• <b>Inbound Email:</b> <code>{inbound_email}</code>\n"
+            f"• <b>Trial Allowance:</b> 50 bills / 14 days"
+        )
+        if wa_link:
+            tg_text += f"\n• <b>Direct WhatsApp:</b> {wa_link}"
         await tg.send_message(
             chat_id=settings.TELEGRAM_ADMIN_CHAT_ID or "platform_admin",
-            text=(
-                f"🚀 <b>New Self-Serve Pilot Provisioned!</b>\n"
-                f"• <b>Company:</b> {payload.company_name}\n"
-                f"• <b>Contact:</b> {payload.full_name} ({cleaned_email})\n"
-                f"• <b>ERP:</b> {payload.primary_accounting_software}\n"
-                f"• <b>Inbound Email:</b> <code>{inbound_email}</code>\n"
-                f"• <b>Trial Allowance:</b> 50 bills / 14 days"
-            ),
+            text=tg_text,
         )
     except Exception as e:
         logger.warning(f"Telegram notice on pilot signup: {e}")

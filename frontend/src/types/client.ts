@@ -270,6 +270,21 @@ export interface IngestionPipeline {
   proactive_SLA_reminders?: boolean;
   gl_policy_config?: GLAgentPolicyConfig;
   fr_policy_config?: FRAgentPolicyConfig;
+  ap_policy_config?: APAgentPolicyConfig;
+}
+
+export interface APAgentPolicyConfig {
+  vendor_bank_fraud_strictness?: 'STRICT_BLOCK' | 'FLAG_ANOMALY' | 'DISABLED';
+  wht_applicable?: boolean;
+  default_wht_rate?: number;
+  wht_goods_rate?: number;
+  wht_services_rate?: number;
+  unregistered_vendor_policy?: 'HOLD_FOR_APPROVAL' | 'PROVISIONAL_DRAFT' | 'AUTO_PROVISION';
+  duplicate_window_days?: number;
+  auto_approve_max_amount?: number;
+  po_matching_strictness?: 'EXACT_MATCH' | 'TOLERANCE_2_PERCENT' | 'NONE';
+  default_expense_account_code?: string;
+  default_payable_account_code?: string;
 }
 
 export interface GLAgentPolicyConfig {

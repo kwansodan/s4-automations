@@ -77,8 +77,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   }, []);
 
   // Demo Booking Modal State
+  // Demo Booking Modal State
   const [isLeadModalOpen, setIsLeadModalOpen] = useState(false);
   const [modalTargetTier, setModalTargetTier] = useState<string>('');
+  const [interestedAgent, setInterestedAgent] = useState<string>('f-ap');
   const [isSubmittingLead, setIsSubmittingLead] = useState(false);
   const [leadSuccessMessage, setLeadSuccessMessage] = useState('');
 
@@ -134,12 +136,13 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       const res = await instantPilotSignupApi({
         full_name: leadName.trim(),
         email: leadEmail.trim(),
-        company_name: leadCompany.trim(),
+        company_name: leadCompany.trim() || undefined,
         phone_or_whatsapp: leadPhone.trim() || undefined,
         accounting_firm: isFirm,
         primary_accounting_software: targetErp,
         client_count_estimate: clientCount,
         industry: isFirm ? 'Chartered Accounting Practice' : 'Commercial Enterprise',
+        interested_agent: interestedAgent,
       });
       if (res.success && res.access_token) {
         setPilotProvisioned(res);
@@ -151,11 +154,12 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         const fallbackRes = await capturePublicLead({
           full_name: leadName.trim(),
           email: leadEmail.trim(),
-          company_name: leadCompany.trim(),
+          company_name: leadCompany.trim() || undefined,
           phone_or_whatsapp: leadPhone.trim() || undefined,
           accounting_firm: isFirm,
           client_count_estimate: clientCount,
           primary_accounting_software: targetErp,
+          interested_agent: interestedAgent,
           biggest_headache: modalTargetTier ? `Interested in ${modalTargetTier} tier.` : undefined,
         });
         setLeadSuccessMessage(fallbackRes.message);
@@ -197,8 +201,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     }
   };
 
-  const openLeadModalWithTier = (tierTitle?: string) => {
+  const openLeadModalWithTier = (tierTitle?: string, agentId?: string) => {
     setModalTargetTier(tierTitle || '');
+    if (agentId) {
+      setInterestedAgent(agentId);
+    }
     setIsLeadModalOpen(true);
   };
 
@@ -292,10 +299,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               Sign In
             </button>
             <button
-              onClick={() => openLeadModalWithTier()}
+              onClick={() => openLeadModalWithTier('Free F-AP Pilot', 'f-ap')}
               className="px-3.5 sm:px-4 py-2 bg-[#0284C7] hover:bg-[#0EA5E9] text-white rounded-xl text-xs font-semibold shadow-xs transition cursor-pointer flex items-center gap-1.5"
             >
-              <span>Book Firm Demo</span>
+              <span>Start 14-Day Free Pilot</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
@@ -923,7 +930,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       if (tier.cta_action === 'whatsapp') {
                         window.open(whatsappUrl, '_blank');
                       } else {
-                        openLeadModalWithTier(tier.title);
+                        openLeadModalWithTier(tier.title, tier.id);
                       }
                     }}
                     className={`w-full py-2.5 rounded-xl text-xs font-bold transition cursor-pointer flex items-center justify-center gap-1.5 ${
@@ -1179,10 +1186,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   </div>
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-400 mb-1">
-                      WhatsApp / Phone
+                      WhatsApp / Phone *
                     </label>
                     <input
                       type="text"
+                      required
                       value={leadPhone}
                       onChange={(e) => setLeadPhone(e.target.value)}
                       placeholder="+233 24 000 0000"
@@ -1194,16 +1202,17 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-400 mb-1">
-                      Company / Firm Name *
+                      Target AI Agent
                     </label>
-                    <input
-                      type="text"
-                      required
-                      value={leadCompany}
-                      onChange={(e) => setLeadCompany(e.target.value)}
-                      placeholder="Boateng &amp; Co. Advisory"
-                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-sky-500"
-                    />
+                    <select
+                      value={interestedAgent}
+                      onChange={(e) => setInterestedAgent(e.target.value)}
+                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-2 text-xs text-white focus:outline-none focus:border-sky-500"
+                    >
+                      <option value="f-ap">F-AP: Accounts Payable Agent (GHS 500/mo)</option>
+                      <option value="ar">AR: Accounts Receivable Agent (GHS 500/mo)</option>
+                      <option value="fleet">All 4 Autonomous Agents Fleet (GHS 1,500/mo)</option>
+                    </select>
                   </div>
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-400 mb-1">
@@ -1221,6 +1230,19 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       <option value="sage_or_other">Sage / Other</option>
                     </select>
                   </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-400 mb-1">
+                    Company / Firm Name <span className="text-slate-500 font-normal">(Optional)</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={leadCompany}
+                    onChange={(e) => setLeadCompany(e.target.value)}
+                    placeholder="e.g. Boateng &amp; Co. Advisory"
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-sky-500"
+                  />
                 </div>
 
                 <div className="pt-1">

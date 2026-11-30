@@ -369,3 +369,91 @@ def test_client_1_click_activate_stock_agent(client, test_setup):
     fr_now = next(t for t in library if t["template_id"] in ("financial-reporting", "financial-reporting-agent"))
     assert fr_now["is_active_for_client"] == True
     assert fr_now["active_agent_id"] is not None
+
+
+def test_ap_agent_activation_policy_configuration_and_verification(client, test_setup):
+    """Verifies that F-AP stock agent activates with email defaults, ap_policy_config,
+    supports policy overrides, and respects statutory WHT and lookback duplicate verification.
+    """
+    cid = test_setup["client_id"]
+    from app.services.ap_verification_service import APVerificationService
+
+    # 1. Activate F-AP agent for client
+    res = client.post(
+        f"/api/v1/clients/{cid}/agents/activate-stock/f-ap",
+        headers={"X-Operator-Role": "firm_admin"},
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["success"] is True
+    agent = data["agent"]
+    assert agent["section"] == "AP"
+    assert agent["source_type"] == "email"
+    assert "ap_policy_config" in agent
+    policy = agent["ap_policy_config"]
+    assert policy["vendor_bank_fraud_strictness"] == "STRICT_BLOCK"
+    assert policy["wht_applicable"] is True
+    assert policy["duplicate_window_days"] == 365
+
+    # 2. Update AP agent with custom policy settings via wizard save
+    custom_policy = {
+        "vendor_bank_fraud_strictness": "FLAG_ANOMALY",
+        "wht_applicable": True,
+        "default_wht_rate": 0.075,
+        "wht_goods_rate": 0.03,
+        "wht_services_rate": 0.075,
+        "duplicate_window_days": 180,
+        "auto_approve_max_amount": 2500.0,
+        "unregistered_vendor_policy": "PROVISIONAL_DRAFT",
+        "po_matching_strictness": "TOLERANCE_2_PERCENT",
+    }
+    update_payload = {
+        "id": agent["id"],
+        "name": "Polaris F-AP Production Agent",
+        "section": "AP",
+        "pipeline_type": "AP",
+        "source_type": "email",
+        "is_active": True,
+        "ap_policy_config": custom_policy,
+    }
+    res_save = client.post(
+        f"/api/v1/clients/{cid}/agents",
+        json=update_payload,
+        headers={"X-Operator-Role": "firm_admin"},
+    )
+    assert res_save.status_code == 200
+
+    with Session(get_engine()) as db:
+        c_org = db.get(ClientOrganization, cid)
+        saved_ag = next((a for a in c_org.agents if a.get("id") == agent["id"]), None)
+        assert saved_ag is not None
+        assert saved_ag.get("ap_policy_config") == custom_policy
+
+    # 3. Verify APVerificationService statutory WHT calculation with policy override
+    tax_res = APVerificationService.compute_west_african_taxes_and_wht(
+        country_code="GH",
+        subtotal=1000.0,
+        is_service=True,
+        vendor_has_tin=True,
+        apply_wht=True,
+        wht_rate_override=custom_policy["wht_services_rate"],
+    )
+    assert tax_res["subtotal"] == 1000.0
+    assert tax_res["wht_applicable"] is True
+    assert tax_res["wht_rate_percent"] == 7.5
+    assert tax_res["wht_amount"] == 75.0
+    assert tax_res["net_payable"] == round(tax_res["gross_total"] - 75.0, 2)
+
+    # 4. Verify APVerificationService duplicate bill lookback window handling
+    with Session(get_engine()) as db:
+        is_dup, msg, _ = APVerificationService.check_duplicate_bill(
+            db=db,
+            client_id=cid,
+            vendor_name="Acme Supplies",
+            bill_number="INV-9999",
+            total_amount=500.0,
+            lookback_days=0,
+        )
+        assert is_dup is False
+        assert "disabled" in msg.lower()
+

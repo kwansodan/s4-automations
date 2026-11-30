@@ -19,6 +19,7 @@ import {
   triggerAgentHeartbeat,
   fetchAvailableClientAgents,
   activateStockAgentForClient,
+  createCheckoutSession,
 } from '../../../lib/api';
 import type {
   IngestionPipeline,
@@ -67,6 +68,7 @@ import {
   Shield,
   Scale,
   BarChart3,
+  CreditCard,
 } from 'lucide-react';
 
 type AgentHubSubView = 'agents' | 'comms' | 'runs' | 'knowledge';
@@ -389,6 +391,32 @@ export const ClientPipelinesTab: React.FC = () => {
       });
     } finally {
       setIsActivatingTemplateId(null);
+    }
+  };
+
+  const [isCheckingOutTemplateId, setIsCheckingOutTemplateId] = useState<string | null>(null);
+
+  const handleSubscribeAgent = async (templateId: string, templateName: string) => {
+    if (!currentClient?.id) return;
+    setIsCheckingOutTemplateId(templateId);
+    try {
+      addLog('info', `Initializing Paystack checkout for ${templateName} (GHS 500/mo)...`);
+      const res = await createCheckoutSession({
+        payment_type: 'AGENT_SUBSCRIPTION',
+        agent_template_id: templateId,
+        client_id: currentClient.id,
+        amount_ghs: 500.0,
+      });
+      if (res.authorization_url) {
+        window.location.href = res.authorization_url;
+      } else {
+        alert(res.message || res.status || 'Could not initialize Paystack checkout.');
+      }
+    } catch (err: any) {
+      addLog('error', `Checkout error: ${err.message}`);
+      alert(`Checkout error: ${err.message}`);
+    } finally {
+      setIsCheckingOutTemplateId(null);
     }
   };
 
@@ -1285,49 +1313,75 @@ export const ClientPipelinesTab: React.FC = () => {
                         {/* Action Buttons */}
                         <div className="pt-3 border-t border-slate-800/80">
                           {isActive && activeAgent ? (
-                            <div className="grid grid-cols-2 gap-2">
+                            <div className="space-y-2">
+                              <div className="grid grid-cols-2 gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenEditPipeline(activeAgent)}
+                                  className="flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-750 text-slate-300 hover:text-white border border-slate-700 text-xs font-bold transition cursor-pointer"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                  <span>Edit Config</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedAgentId(activeAgent.id);
+                                    setSubView('comms');
+                                  }}
+                                  className="flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 hover:text-white border border-indigo-500/30 text-xs font-bold transition cursor-pointer"
+                                >
+                                  <MessageSquare className="w-3.5 h-3.5 text-indigo-400" />
+                                  <span>Message</span>
+                                </button>
+                              </div>
                               <button
                                 type="button"
-                                onClick={() => handleOpenEditPipeline(activeAgent)}
-                                className="flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-750 text-slate-300 hover:text-white border border-slate-700 text-xs font-bold transition cursor-pointer"
+                                onClick={() => handleSubscribeAgent(item.template_id, item.name)}
+                                disabled={isCheckingOutTemplateId === item.template_id}
+                                className="w-full flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg bg-emerald-950/80 hover:bg-emerald-900 border border-emerald-500/40 text-emerald-300 text-[11px] font-semibold transition cursor-pointer disabled:opacity-50"
                               >
-                                <Edit3 className="w-3.5 h-3.5" />
-                                <span>Edit Config</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setSelectedAgentId(activeAgent.id);
-                                  setSubView('comms');
-                                }}
-                                className="flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 hover:text-white border border-indigo-500/30 text-xs font-bold transition cursor-pointer"
-                              >
-                                <MessageSquare className="w-3.5 h-3.5 text-indigo-400" />
-                                <span>Message</span>
+                                <CreditCard className="w-3 h-3 text-emerald-400" />
+                                <span>{isCheckingOutTemplateId === item.template_id ? 'Redirecting to Paystack...' : 'Manage Subscription (GHS 500/mo)'}</span>
                               </button>
                             </div>
                           ) : (
-                            <div className="grid grid-cols-2 gap-2">
-                              <button
-                                type="button"
-                                onClick={() => handle1ClickActivate(item.template_id, item.name)}
-                                disabled={isActivatingTemplateId === item.template_id}
-                                className="flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold shadow-lg shadow-sky-600/20 transition cursor-pointer disabled:opacity-50"
-                              >
-                                {isActivatingTemplateId === item.template_id ? (
-                                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                                ) : (
-                                  <Zap className="w-3.5 h-3.5" />
-                                )}
-                                <span>{isActivatingTemplateId === item.template_id ? 'Activating...' : '+ 1-Click Activate'}</span>
-                              </button>
+                            <div className="space-y-2">
+                              <div className="grid grid-cols-2 gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => handle1ClickActivate(item.template_id, item.name)}
+                                  disabled={isActivatingTemplateId === item.template_id}
+                                  className="flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold shadow-lg shadow-sky-600/20 transition cursor-pointer disabled:opacity-50"
+                                >
+                                  {isActivatingTemplateId === item.template_id ? (
+                                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <Zap className="w-3.5 h-3.5" />
+                                  )}
+                                  <span>{isActivatingTemplateId === item.template_id ? 'Activating...' : '+ Free Trial'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleSubscribeAgent(item.template_id, item.name)}
+                                  disabled={isCheckingOutTemplateId === item.template_id}
+                                  className="flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-lg shadow-emerald-600/20 transition cursor-pointer disabled:opacity-50"
+                                >
+                                  {isCheckingOutTemplateId === item.template_id ? (
+                                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <CreditCard className="w-3.5 h-3.5" />
+                                  )}
+                                  <span>GHS 500/mo</span>
+                                </button>
+                              </div>
                               <button
                                 type="button"
                                 onClick={() => handleOpenNewPipeline(item.section)}
-                                className="flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-750 text-slate-300 hover:text-white border border-slate-700 text-xs font-bold transition cursor-pointer"
+                                className="w-full flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-slate-200 border border-slate-800 text-[11px] font-medium transition cursor-pointer"
                               >
-                                <SlidersHorizontal className="w-3.5 h-3.5 text-slate-400" />
-                                <span>Customize</span>
+                                <SlidersHorizontal className="w-3 h-3 text-slate-500" />
+                                <span>Custom Blueprint Setup</span>
                               </button>
                             </div>
                           )}

@@ -103,13 +103,15 @@ class UpdatePricingConfigRequest(BaseModel):
 
 
 class CheckoutSessionRequest(BaseModel):
-    organization_id: str = Field(..., description="Organization slug identifier")
-    email: str = Field(..., description="Billing contact email address")
-    payment_type: str = Field(default="BOOSTER_PACK", description="SUBSCRIPTION or BOOSTER_PACK")
+    organization_id: Optional[str] = Field(default=None, description="Organization slug identifier")
+    email: Optional[str] = Field(default=None, description="Billing contact email address")
+    payment_type: str = Field(default="AGENT_SUBSCRIPTION", description="AGENT_SUBSCRIPTION, SUBSCRIPTION, or BOOSTER_PACK")
     plan_tier: Optional[str] = Field(default="growth", description="starter, growth, scale")
+    agent_template_id: Optional[str] = Field(default="f-ap", description="Stock agent ID or slug, e.g. f-ap, ar")
+    client_id: Optional[str] = Field(default=None, description="Optional ClientOrganization slug ID")
     booster_pack_id: Optional[str] = Field(default=None, description="starter_booster, growth_booster, enterprise_booster")
     slips_count: Optional[int] = Field(default=250, description="Slips count for booster packs")
-    amount_ghs: Optional[float] = Field(default=300.0, description="Amount in GHS")
+    amount_ghs: Optional[float] = Field(default=500.0, description="Amount in GHS")
     callback_url: Optional[str] = Field(default=None, description="Redirect URL after payment")
 
 
@@ -692,21 +694,41 @@ async def create_checkout_session(
     db: Session = Depends(get_db_session),
 ) -> Dict[str, Any]:
     """Initializes a Paystack transaction for subscription renewal or booster pack purchase."""
-    org = db.get(Organization, payload.organization_id)
+    # 1. Resolve Organization
+    org = None
+    if payload.organization_id:
+        org = db.get(Organization, payload.organization_id)
+    if not org and payload.client_id:
+        client = db.get(ClientOrganization, payload.client_id)
+        if client and client.org_id:
+            org = db.get(Organization, client.org_id)
     if not org:
-        raise HTTPException(status_code=404, detail=f"Organization {payload.organization_id} not found.")
+        org = db.exec(select(Organization)).first()
+    if not org:
+        raise HTTPException(status_code=404, detail="No active organization found to bind checkout session.")
+
+    effective_email = (
+        payload.email
+        or org.billing_contact_email
+        or org.contact_email
+        or "billing@service4gh.com"
+    ).strip().lower()
 
     metadata = {
         "organization_id": org.id,
         "payment_type": payload.payment_type,
         "plan_tier": payload.plan_tier,
+        "agent_template_id": payload.agent_template_id or "f-ap",
+        "client_id": payload.client_id or org.id,
         "booster_pack_id": payload.booster_pack_id,
         "slips_count": payload.slips_count,
     }
 
+    charged_amount = float(payload.amount_ghs or (500.0 if payload.payment_type == "AGENT_SUBSCRIPTION" else 300.0))
+
     res = await PaystackService.initialize_transaction(
-        email=payload.email,
-        amount_ghs=float(payload.amount_ghs or 300.0),
+        email=effective_email,
+        amount_ghs=charged_amount,
         metadata=metadata,
         callback_url=payload.callback_url,
     )

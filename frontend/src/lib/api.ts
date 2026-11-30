@@ -2117,8 +2117,9 @@ export async function syncClientContactsToAudience(): Promise<{
 export async function capturePublicLead(payload: {
   full_name: string;
   email: string;
-  company_name: string;
   phone_or_whatsapp?: string;
+  interested_agent?: string;
+  company_name?: string;
   accounting_firm?: boolean;
   client_count_estimate?: string;
   primary_accounting_software?: string;
@@ -2200,12 +2201,13 @@ export async function runPublicSandboxOcrApi(
 export interface InstantPilotPayload {
   full_name: string;
   email: string;
-  company_name: string;
+  company_name?: string;
   phone_or_whatsapp?: string;
   accounting_firm?: boolean;
   primary_accounting_software?: string;
   industry?: string;
   client_count_estimate?: string;
+  interested_agent?: string;
 }
 
 export interface InstantPilotResponse {
@@ -2526,61 +2528,62 @@ export const DEFAULT_LANDING_CONFIG: LandingPageConfig = {
 
   pricing_tiers: [
     {
-      id: 'business',
-      title: 'Boutique & Single Entity',
-      subtitle: 'Ideal for hotels, restaurants, retail shops, or single businesses automating daily control slips & bills.',
-      price_display: 'Custom Pilot',
-      period: 'starting at GHS 850/mo',
-      badge: 'Single Business',
-      is_popular: false,
-      features: [
-        'Up to 500 monthly documents',
-        'Gemini 2.5 Flash Vision OCR',
-        'Google Sheets & Web Review Inbox',
-        '1-Click Sync to Zoho / QuickBooks',
-        'Linen & stock discrepancy alerts',
-        'WhatsApp audit support',
-      ],
-      cta_text: 'Start Free 20-Slip Pilot',
-      cta_action: 'lead_modal',
-    },
-    {
-      id: 'firm',
-      title: 'Accounting & Advisory Firm',
-      subtitle: 'Purpose-built for CPAs and bookkeepers managing multi-client portfolios.',
-      price_display: 'Firm Portfolio',
-      period: 'tailored to client volume',
-      badge: 'Most Popular for CPAs',
+      id: 'f-ap',
+      title: 'Forwarding Accounts Payable (F-AP) Agent',
+      subtitle: 'Autonomous anti-fraud AP agent: vendor bill OCR, bank fraud verification, Ghana WHT calculations & 1-tap mobile sign-off.',
+      price_display: 'GHS 500',
+      period: '/ month per entity',
+      badge: 'Flagship Anti-Fraud Agent',
       is_popular: true,
       features: [
-        'Unlimited client organizations',
-        'Multi-pipeline AR, AP & Bank streams',
-        'Client Clarification Magic Portal',
-        'Automatic MoMo & Bank feed matching',
-        'Multi-staff role permissions',
-        'Priority WhatsApp & Slack channel',
+        'Up to 500 vendor bills / month',
+        'Approved Vendor Master Anti-Fraud Bank Check',
+        'Business Email Compromise (BEC) Interception',
+        'Ghana GRA WHT (3%, 5%, 7.5%) Deduction',
+        '1-Click Monthly GRA WHT Schedule CSV Export',
+        'Dedicated Virtual Mailbox & WhatsApp Bot',
+        '1-Tap Mobile Controller Approvals',
       ],
-      cta_text: 'Request Firm Walkthrough',
+      cta_text: 'Start 14-Day Free Pilot',
       cta_action: 'lead_modal',
     },
     {
-      id: 'enterprise',
-      title: 'Multi-Branch Enterprise',
-      subtitle: 'For large hospitality chains, commercial laundries, and distributed retail operations.',
-      price_display: 'Enterprise SLA',
-      period: 'custom dedicated deployment',
-      badge: 'High Volume',
+      id: 'ar',
+      title: 'Daily Accounts Receivable (AR) Agent',
+      subtitle: 'Daily customer waybills & sales slips ingestion with customer rate-card reconciliation & batch customer invoicing.',
+      price_display: 'GHS 500',
+      period: '/ month per entity',
+      badge: 'Revenue Billing Agent',
       is_popular: false,
       features: [
-        'Custom blueprint pipeline rules',
-        'Dedicated cloud ingestion workers',
-        'Custom ERP / Database connectors',
-        'Custom VAT / statutory tax engines',
-        'Dedicated account manager',
-        '99.9% uptime SLA guarantee',
+        'Up to 500 sales waybills & slips / month',
+        'Customer Rate Card & SKU Price Reconciliation',
+        'Automated Batch Customer Invoicing in Zoho Books',
+        'Cross-Agent Ingestion Handover from F-AP',
+        'Discrepancy Exception Management',
+        'Direct Sync to Zoho Books & QuickBooks',
       ],
-      cta_text: 'Contact Enterprise Team',
-      cta_action: 'whatsapp',
+      cta_text: 'Start Free AR Pilot',
+      cta_action: 'lead_modal',
+    },
+    {
+      id: 'fleet',
+      title: 'Complete Autonomous Accounting Fleet',
+      subtitle: 'Full 4-agent autonomous accounting office: AP, AR, General Ledger Reconciler, and Financial Reporter.',
+      price_display: 'GHS 1,500',
+      period: '/ month per entity',
+      badge: 'All 4 AI Agents',
+      is_popular: false,
+      features: [
+        'All 4 Agents (F-AP, AR, GL, FR) Included',
+        '2,000 pooled documents / month',
+        'Real-time Multi-Way Bank & MoMo Reconciliation',
+        'Automated Monthly IFRS Reporting Drafts',
+        'Dedicated WhatsApp VIP Controller Desk',
+        'Priority SLA & Custom Blueprint Mapping',
+      ],
+      cta_text: 'Start Full Fleet Pilot',
+      cta_action: 'lead_modal',
     },
   ],
 
@@ -2999,10 +3002,12 @@ export async function fetchClientBillingStatus(clientOrOrgId: string): Promise<C
 }
 
 export async function createCheckoutSession(payload: {
-  organization_id: string;
-  email: string;
-  payment_type: 'SUBSCRIPTION' | 'BOOSTER_PACK';
+  organization_id?: string;
+  email?: string;
+  payment_type: 'AGENT_SUBSCRIPTION' | 'SUBSCRIPTION' | 'BOOSTER_PACK' | string;
   plan_tier?: string;
+  agent_template_id?: string;
+  client_id?: string;
   booster_pack_id?: string;
   slips_count?: number;
   amount_ghs: number;
@@ -3013,6 +3018,7 @@ export async function createCheckoutSession(payload: {
   access_code?: string;
   reference: string;
   is_mock?: boolean;
+  message?: string;
 }> {
   const res = await resilientFetch('/api/v1/billing/checkout-session', {
     method: 'POST',
@@ -3031,6 +3037,71 @@ export async function verifyCheckoutReference(reference: string): Promise<{
     headers: getAuthHeaders(),
   });
   return handleResponse(res, 'Verify Checkout Reference');
+}
+
+export async function fetchClientVendors(clientId: string): Promise<{
+  client_id: string;
+  total: number;
+  pending_bank_count: number;
+  vendors: any[];
+}> {
+  const res = await resilientFetch(`/api/v1/clients/${clientId}/vendors`, {
+    headers: getAuthHeaders(),
+  });
+  return handleResponse(res, 'Fetch Client Vendors');
+}
+
+export async function syncClientVendorsFromErp(clientId: string): Promise<{
+  success: boolean;
+  message: string;
+  synced_count: number;
+  new_count: number;
+  pending_bank_count: number;
+  total_vendors: number;
+  vendors: any[];
+}> {
+  const res = await resilientFetch(`/api/v1/clients/${clientId}/vendors/sync-from-erp`, {
+    method: 'POST',
+    headers: getAuthHeaders(),
+  });
+  return handleResponse(res, 'Sync Vendors from ERP');
+}
+
+export async function upsertClientVendor(clientId: string, payload: any): Promise<{
+  success: boolean;
+  vendor: any;
+}> {
+  const res = await resilientFetch(`/api/v1/clients/${clientId}/vendors`, {
+    method: 'POST',
+    headers: getAuthHeaders(),
+    body: JSON.stringify(payload),
+  });
+  return handleResponse(res, 'Update Client Vendor');
+}
+
+export async function importClientVendorsCsv(clientId: string, csvContent: string): Promise<{
+  success: boolean;
+  imported_count: number;
+  errors: string[];
+  message: string;
+}> {
+  const res = await resilientFetch(`/api/v1/clients/${clientId}/vendors/import-csv`, {
+    method: 'POST',
+    headers: getAuthHeaders(),
+    body: JSON.stringify({ csv_content: csvContent }),
+  });
+  return handleResponse(res, 'Import Vendors CSV');
+}
+
+export async function downloadClientWhtSchedule(clientId: string, month: string): Promise<Blob> {
+  const res = await resilientFetch(`/api/v1/clients/${encodeURIComponent(clientId)}/reports/wht-schedule?month=${encodeURIComponent(month)}`, {
+    headers: getAuthHeaders(),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Failed to download WHT Schedule');
+  }
+  return res.blob();
 }
 
 export interface CustomerMappingEntry {
@@ -3684,7 +3755,7 @@ export async function downloadVendorMasterTemplate(clientId: string): Promise<st
   return res.text();
 }
 
-export async function fetchClientVendors(clientId: string): Promise<{
+export async function fetchAdminClientVendors(clientId: string): Promise<{
   client_id: string;
   total: number;
   vendors: ClientVendorRecord[];

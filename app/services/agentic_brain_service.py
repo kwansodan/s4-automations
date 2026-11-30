@@ -2684,7 +2684,15 @@ class AgenticBrainService:
         mime_type = args.get("mime_type") or "application/pdf"
         country_code = args.get("country_code") or (client.custom_config or {}).get("country_code") or "GH"
         erp_platform = str(args.get("erp_platform") or (client.custom_config or {}).get("default_erp_platform") or "zoho").lower().strip()
-        apply_wht = bool(args.get("apply_wht", True))
+        ap_policy = agent.get("ap_policy_config") or (agent.get("config_metadata") or {}).get("ap_policy_config") or {}
+        bank_fraud_strictness = ap_policy.get("vendor_bank_fraud_strictness", "STRICT_BLOCK")
+        wht_applicable_policy = ap_policy.get("wht_applicable", True)
+        wht_goods_rate = ap_policy.get("wht_goods_rate")
+        wht_services_rate = ap_policy.get("wht_services_rate")
+        duplicate_window_days = int(ap_policy.get("duplicate_window_days", 365) if ap_policy.get("duplicate_window_days") is not None else 365)
+        auto_approve_max_amount = float(ap_policy.get("auto_approve_max_amount", 1000.0) or 1000.0)
+        unregistered_vendor_policy = ap_policy.get("unregistered_vendor_policy", "HOLD_FOR_APPROVAL")
+        apply_wht = bool(args.get("apply_wht", wht_applicable_policy))
         is_service = bool(args.get("is_service", False))
         telegram_chat_id = args.get("telegram_chat_id") or (client.custom_config or {}).get("telegram_chat_id")
 
@@ -2765,44 +2773,51 @@ class AgenticBrainService:
         )
 
         if bank_check.get("status") == "MISMATCH_ALERT":
-            logger.warning(f"[F-AP Agent] Bank fraud shield triggered: {bank_check.get('message')}")
-            if telegram_chat_id:
-                try:
-                    from app.services.telegram_service import TelegramService
-                    tg = TelegramService()
-                    await tg.send_bec_fraud_alert(
-                        chat_id=telegram_chat_id,
-                        client_name=client.name,
-                        vendor_name=extracted.vendor_name,
-                        sender_email=args.get("sender_email") or "Invoice Document",
-                        requested_changes=bank_check.get("message"),
-                    )
-                except Exception as tg_err:
-                    logger.warning(f"Telegram fraud alert dispatch error: {tg_err}")
+            if bank_fraud_strictness == "DISABLED":
+                bank_check["requires_review"] = False
+                logger.info(f"[F-AP Agent] Bank fraud strictness is DISABLED; proceeding despite: {bank_check.get('message')}")
+            elif bank_fraud_strictness == "FLAG_ANOMALY":
+                bank_check["requires_review"] = True
+                logger.warning(f"[F-AP Agent] Bank fraud strictness is FLAG_ANOMALY; flagging anomaly: {bank_check.get('message')}")
+            else:
+                logger.warning(f"[F-AP Agent] Bank fraud shield triggered: {bank_check.get('message')}")
+                if telegram_chat_id:
+                    try:
+                        from app.services.telegram_service import TelegramService
+                        tg = TelegramService()
+                        await tg.send_bec_fraud_alert(
+                            chat_id=telegram_chat_id,
+                            client_name=client.name,
+                            vendor_name=extracted.vendor_name,
+                            sender_email=args.get("sender_email") or "Invoice Document",
+                            requested_changes=bank_check.get("message"),
+                        )
+                    except Exception as tg_err:
+                        logger.warning(f"Telegram fraud alert dispatch error: {tg_err}")
 
-            AuditService.log(
-                client_id=client.id,
-                action="CRITICAL_BANK_FRAUD_RISK_BLOCKED",
-                actor_email=args.get("sender_email") or "f_ap_agent",
-                details={
+                AuditService.log(
+                    client_id=client.id,
+                    action="CRITICAL_BANK_FRAUD_RISK_BLOCKED",
+                    actor_email=args.get("sender_email") or "f_ap_agent",
+                    details={
+                        "vendor_name": extracted.vendor_name,
+                        "bill_number": extracted.bill_number,
+                        "extracted_bank": extracted.bank_name,
+                        "extracted_account": extracted.bank_account_number,
+                        "extracted_momo": extracted.momo_number,
+                        "known_profile": known_profile,
+                        "warning": bank_check.get("message"),
+                    },
+                )
+
+                return {
+                    "status": "CRITICAL_BANK_FRAUD_RISK",
                     "vendor_name": extracted.vendor_name,
                     "bill_number": extracted.bill_number,
-                    "extracted_bank": extracted.bank_name,
-                    "extracted_account": extracted.bank_account_number,
-                    "extracted_momo": extracted.momo_number,
-                    "known_profile": known_profile,
-                    "warning": bank_check.get("message"),
-                },
-            )
-
-            return {
-                "status": "CRITICAL_BANK_FRAUD_RISK",
-                "vendor_name": extracted.vendor_name,
-                "bill_number": extracted.bill_number,
-                "total_amount": extracted.total_amount,
-                "bank_check": bank_check,
-                "message": sanitize_no_em_dash(f"Posting blocked due to critical bank fraud risk: {bank_check.get('message')}"),
-            }
+                    "total_amount": extracted.total_amount,
+                    "bank_check": bank_check,
+                    "message": sanitize_no_em_dash(f"Posting blocked due to critical bank fraud risk: {bank_check.get('message')}"),
+                }
 
         # 2. Multi-vector duplicate check
         is_dup, dup_reason, dup_record = APVerificationService.check_duplicate_bill(
@@ -2812,6 +2827,7 @@ class AgenticBrainService:
             bill_number=extracted.bill_number,
             total_amount=extracted.total_amount,
             file_bytes=file_bytes,
+            lookback_days=duplicate_window_days,
         )
         if is_dup:
             logger.warning(f"[F-AP Agent] Duplicate invoice detected: {dup_reason}")
@@ -2828,12 +2844,14 @@ class AgenticBrainService:
         # 3. Statutory Taxes and WHT Calculation
         vendor_has_tin = bool(extracted.vendor_tin and extracted.vendor_tin.strip())
         subtotal_val = extracted.subtotal_amount if extracted.subtotal_amount > 0 else extracted.total_amount
+        policy_wht_rate = wht_services_rate if is_service else wht_goods_rate
         tax_calc = APVerificationService.compute_west_african_taxes_and_wht(
             country_code=country_code,
             subtotal=subtotal_val,
             is_service=is_service,
             vendor_has_tin=vendor_has_tin,
             apply_wht=apply_wht,
+            wht_rate_override=policy_wht_rate,
         )
 
         # 4. ERP Vendor Bill Creation & Document Attachment
@@ -2974,6 +2992,12 @@ class AgenticBrainService:
                 "file_hash": file_hash,
                 "bank_verification": bank_check,
                 "vendor_tin": extracted.vendor_tin,
+                "ap_policy_applied": {
+                    "bank_fraud_strictness": bank_fraud_strictness,
+                    "duplicate_window_days": duplicate_window_days,
+                    "auto_approve_max_amount": auto_approve_max_amount,
+                    "unregistered_vendor_policy": unregistered_vendor_policy,
+                },
                 "items": [it.model_dump() for it in extracted.items],
             },
         )

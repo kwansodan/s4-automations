@@ -2,6 +2,7 @@
 
 import hashlib
 import re
+from datetime import datetime, timezone, timedelta
 from typing import Dict, Any, List, Optional, Tuple
 from sqlmodel import Session, select
 from app.models.db_models import StagedTransaction
@@ -17,6 +18,7 @@ class APVerificationService:
         is_service: bool = False,
         vendor_has_tin: bool = True,
         apply_wht: bool = True,
+        wht_rate_override: Optional[float] = None,
     ) -> Dict[str, Any]:
         """Calculates statutory indirect taxes and withholding tax for West African regimes.
         
@@ -77,6 +79,10 @@ class APVerificationService:
             if apply_wht:
                 wht_rate = 5.0 if is_service else 3.0
 
+        if wht_rate_override is not None and apply_wht:
+            override_val = float(wht_rate_override)
+            wht_rate = override_val * 100.0 if override_val <= 1.0 else override_val
+
         gross_total = round(sub + total_tax, 2)
         wht_amount = round(sub * (wht_rate / 100.0), 2) if (apply_wht and wht_rate > 0) else 0.0
         net_payable = round(gross_total - wht_amount, 2)
@@ -116,6 +122,7 @@ class APVerificationService:
         bill_number: str,
         total_amount: float,
         file_bytes: Optional[bytes] = None,
+        lookback_days: int = 365,
     ) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
         """Multi-vector duplicate invoice detection.
         
@@ -124,9 +131,14 @@ class APVerificationService:
         2. Exact match on normalized vendor name + bill number.
         3. Near-identical match on vendor name + total amount.
         """
+        if lookback_days <= 0:
+            return (False, "Duplicate check disabled", None)
+
         file_hash = cls.calculate_file_hash(file_bytes) if file_bytes else ""
         norm_vendor = cls.normalize_string(vendor_name)
         norm_bill = cls.normalize_string(bill_number)
+
+        cutoff_date = datetime.now(timezone.utc) - timedelta(days=lookback_days)
 
         # Query existing F_AP or AP staged transactions for this client
         stmt = select(StagedTransaction).where(
@@ -136,6 +148,10 @@ class APVerificationService:
         existing_records = db.exec(stmt).all()
 
         for rec in existing_records:
+            if rec.created_at:
+                rec_dt = rec.created_at if rec.created_at.tzinfo else rec.created_at.replace(tzinfo=timezone.utc)
+                if rec_dt < cutoff_date:
+                    continue
             meta = rec.metadata_json or {}
             rec_vendor = meta.get("vendor_name") or getattr(rec, "vendor_name", None) or (rec.item_or_description.replace("Vendor Bill: ", "") if rec.item_or_description else "")
             rec_bill_ref = getattr(rec, "accounting_ref_id", None) or getattr(rec, "zoho_bill_id", None) or meta.get("bill_number") or rec.id

@@ -1650,6 +1650,12 @@
       border-color: color-mix(in oklab, var(--color-emerald-900) 40%, transparent);
     }
   }
+  .border-emerald-900\/50 {
+    border-color: color-mix(in srgb, oklch(37.8% 0.077 168.94) 50%, transparent);
+    @supports (color: color-mix(in lab, red, red)) {
+      border-color: color-mix(in oklab, var(--color-emerald-900) 50%, transparent);
+    }
+  }
   .border-indigo-200 {
     border-color: var(--color-indigo-200);
   }
@@ -1681,6 +1687,12 @@
     border-color: color-mix(in srgb, oklch(58.5% 0.233 277.117) 80%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       border-color: color-mix(in oklab, var(--color-indigo-500) 80%, transparent);
+    }
+  }
+  .border-indigo-600\/40 {
+    border-color: color-mix(in srgb, oklch(51.1% 0.262 276.966) 40%, transparent);
+    @supports (color: color-mix(in lab, red, red)) {
+      border-color: color-mix(in oklab, var(--color-indigo-600) 40%, transparent);
     }
   }
   .border-indigo-800 {
@@ -5426,6 +5438,9 @@
     .hover\:bg-sky-700:hover {
       background-color: var(--color-sky-700);
     }
+    .hover\:bg-sky-800:hover {
+      background-color: var(--color-sky-800);
+    }
     .hover\:bg-sky-900:hover {
       background-color: var(--color-sky-900);
     }
@@ -5868,6 +5883,9 @@
     opacity: 60%;
   }
   @media (width >= 40rem) {
+    .sm\:col-span-1 {
+      grid-column: span 1 / span 1;
+    }
     .sm\:col-span-2 {
       grid-column: span 2 / span 2;
     }

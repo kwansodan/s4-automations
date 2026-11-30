@@ -481,20 +481,20 @@ class LandingPageConfig(SQLModel, table=True):
     announcement_link: Optional[str] = Field(default="#how-it-works")
 
     # Hero Section
-    hero_badge: str = Field(default="Built for Accounting Firms, Hospitality & Multi-Branch Enterprises")
-    hero_headline: str = Field(default="Stop Manually Keying Receipts, Control Slips & MoMo Statements.")
+    hero_badge: str = Field(default="Autonomous AI Accounting Agents Fleet for West Africa")
+    hero_headline: str = Field(default="Autonomous Anti-Fraud AP & Accounting Agents for Modern Enterprises.")
     hero_subheadline: str = Field(
-        default="S4 Automations leverages Gemini Vision AI to read messy handwritten chits, crumpled vendor invoices, and mobile money dockets. It converts them into verified draft bills and invoices inside Zoho Books, QuickBooks, and Xero with 1 click."
+        default="S4 Automations deploys dedicated autonomous accounting agents into your finance workflow. The Forwarding Accounts Payable (F-AP) Agent intercepts supplier bills via email and WhatsApp, verifies bank accounts against your approved master, calculates Ghana WHT (Act 896), and posts verified draft bills into Zoho Books, QuickBooks, and Odoo."
     )
-    hero_primary_cta_text: str = Field(default="Request a Free Firm Walkthrough")
+    hero_primary_cta_text: str = Field(default="Start 14-Day Free F-AP Pilot")
     hero_primary_cta_action: str = Field(default="lead_modal")
-    hero_secondary_cta_text: str = Field(default="See How It Works in 3 Steps")
+    hero_secondary_cta_text: str = Field(default="Explore the Agents Fleet")
     hero_secondary_cta_action: str = Field(default="#how-it-works")
     hero_highlights: List[str] = Field(
         default_factory=lambda: [
-            "99.4% Extraction Accuracy",
-            "Human-in-the-Loop Review Ledger",
-            "Direct Bank & MoMo Reconciliation",
+            "Bank Fraud & Compromise Interception",
+            "Ghana Statutory WHT Engine (Act 896)",
+            "1-Tap Mobile Controller Approvals",
         ],
         sa_column=Column(JSON),
     )
@@ -515,7 +515,7 @@ class LandingPageConfig(SQLModel, table=True):
 
     # WhatsApp & Quick Pilot
     whatsapp_number: str = Field(default="233200000000")
-    whatsapp_message: str = Field(default="Hi S4 Team, I'd like to test 3 sample receipts/invoices from my firm for automation.")
+    whatsapp_message: str = Field(default="Hi S4 Team, I'd like to test the Forwarding Accounts Payable (F-AP) Agent for my business.")
 
     # ROI Parameters
     roi_hourly_rate_ghs: float = Field(default=75.0)
@@ -526,24 +526,24 @@ class LandingPageConfig(SQLModel, table=True):
     faq_items: List[Dict[str, Any]] = Field(
         default_factory=lambda: [
             {
-                "question": "How does S4 Automations handle messy handwriting and low-light scans?",
-                "answer": "Our proprietary S4 Neural Ingestion Engine™ is trained on unstructured West African paperwork. Before any data reaches your ledger, low-confidence fields are flagged in a human-in-the-loop web review ledger for your team to verify with 1 click.",
+                "question": "How does the F-AP Agent prevent bank account fraud and Business Email Compromise?",
+                "answer": "Every vendor bill received via email or WhatsApp is checked against your organization's Approved Vendor Master. If an invoice contains bank details or Mobile Money numbers differing from your approved records, the agent immediately holds the bill and alerts your controller via mobile before anything reaches your accounting ledger.",
             },
             {
-                "question": "Will syncing create duplicate invoices or bills in our accounting software?",
-                "answer": "No. Every source document receives a cryptographic checksum. If you re-run an ingestion, our idempotent engine automatically matches existing draft documents and appends only verified items, completely eliminating duplicates.",
+                "question": "How does the agent calculate Ghana Withholding Tax (WHT) under Act 896?",
+                "answer": "The F-AP Agent automatically identifies whether the transaction represents goods (3%), services (5%), or exempt supplies, deducts the statutory withholding amount from the draft bill in Zoho Books or QuickBooks, and generates a monthly GRA WHT Return Schedule for portal filing.",
             },
             {
-                "question": "Can the engine handle local statutory taxes (VAT, NHIL, GETFund, COVID levy)?",
-                "answer": "Yes. S4's blueprint strategies automatically identify taxable items, calculate statutory levies, and post them directly to the corresponding tax sub-accounts in Zoho Books, QuickBooks, or Xero.",
+                "question": "Do our suppliers need to install an app or log into a portal?",
+                "answer": "No. Suppliers simply email invoices to your dedicated agent mailbox (e.g. company.f-ap@agents.service4gh.com) or send bill photos to our verified WhatsApp bot. The agent autonomously extracts and processes the bills.",
             },
             {
-                "question": "Do you store our or our clients' confidential financial data?",
-                "answer": "No. S4 utilizes a Bring-Your-Own-Storage (BYOS) architecture. Your source scans and receipts remain safely inside your own Google Drive or cloud folders. We process and sync directly to your accounting API with bank-grade TLS 1.3 encryption.",
+                "question": "Can we sync our existing vendors directly from Zoho Books or QuickBooks?",
+                "answer": "Yes. With 1 click, S4 pulls your active vendor directory from Zoho Books or QuickBooks into your master table, highlighting any suppliers that need remittance bank accounts configured.",
             },
             {
-                "question": "How long does it take to onboard a new business or client?",
-                "answer": "Setup takes less than 15 minutes. Connect your accounting organization via 1-Click OAuth, point S4 to your Google Drive folder, and run your first test extraction immediately.",
+                "question": "How much does the F-AP Agent cost after the 14-day free pilot?",
+                "answer": "Pricing is flat and transparent at GHS 500 / month per entity, which includes 500 processed bills, full bank fraud verification, Ghana WHT calculations, email and WhatsApp bot ingestion, and mobile approvals.",
             },
         ],
         sa_column=Column(JSON),
@@ -553,58 +553,59 @@ class LandingPageConfig(SQLModel, table=True):
     pricing_tiers: List[Dict[str, Any]] = Field(
         default_factory=lambda: [
             {
-                "id": "business",
-                "title": "Boutique & Single Entity",
-                "subtitle": "Ideal for hotels, restaurants, retail shops, or single businesses automating daily control slips & bills.",
-                "price_display": "Custom Pilot",
-                "period": "starting at GHS 850/mo",
-                "badge": "Single Business",
-                "is_popular": False,
-                "features": [
-                    "Up to 500 monthly documents",
-                    "Gemini 2.5 Flash Vision OCR",
-                    "Database Review Ledger & Web Inbox",
-                    "1-Click Sync to Zoho / QuickBooks",
-                    "Linen & stock discrepancy alerts",
-                    "WhatsApp audit support",
-                ],
-                "cta_text": "Start Free 20-Slip Pilot",
-                "cta_action": "lead_modal",
-            },
-            {
-                "id": "firm",
-                "title": "Accounting & Advisory Firm",
-                "subtitle": "Purpose-built for CPAs and bookkeepers managing multi-client portfolios.",
-                "price_display": "Firm Portfolio",
-                "period": "tailored to client volume",
-                "badge": "Most Popular for CPAs",
+                "id": "f-ap",
+                "title": "Forwarding Accounts Payable (F-AP) Agent",
+                "subtitle": "Autonomous anti-fraud AP agent: vendor bill OCR, bank fraud verification, Ghana WHT calculations & 1-tap mobile sign-off.",
+                "price_display": "GHS 500",
+                "period": "/ month per entity",
+                "badge": "Flagship Anti-Fraud Agent",
                 "is_popular": True,
                 "features": [
-                    "Unlimited client organizations",
-                    "Multi-pipeline AR, AP & Bank streams",
-                    "Client Clarification Magic Portal",
-                    "Automatic MoMo & Bank feed matching",
-                    "Multi-staff role permissions",
-                    "Priority WhatsApp & Slack channel",
+                    "Up to 500 vendor bills / month",
+                    "Approved Vendor Master Anti-Fraud Bank Check",
+                    "Business Email Compromise (BEC) Interception",
+                    "Ghana GRA WHT (3%, 5%, 7.5%) Deduction",
+                    "1-Click Monthly GRA WHT Schedule CSV Export",
+                    "Dedicated Virtual Mailbox & WhatsApp Bot",
+                    "1-Tap Mobile Controller Approvals",
                 ],
-                "cta_text": "Request Firm Walkthrough",
+                "cta_text": "Start 14-Day Free Pilot",
                 "cta_action": "lead_modal",
             },
             {
-                "id": "enterprise",
-                "title": "Multi-Branch Enterprise",
-                "subtitle": "For large hospitality chains, commercial laundries, and distributed retail operations.",
-                "price_display": "Enterprise SLA",
-                "period": "custom dedicated deployment",
-                "badge": "High Volume",
+                "id": "ar",
+                "title": "Daily Accounts Receivable (AR) Agent",
+                "subtitle": "Daily customer waybills & sales slips ingestion with customer rate-card reconciliation & batch customer invoicing.",
+                "price_display": "GHS 500",
+                "period": "/ month per entity",
+                "badge": "Revenue Billing Agent",
                 "is_popular": False,
                 "features": [
-                    "Custom blueprint pipeline rules",
+                    "Up to 500 sales waybills & slips / month",
+                    "Customer Rate Card & SKU Price Reconciliation",
+                    "Automated Batch Customer Invoicing in Zoho Books",
+                    "Cross-Agent Ingestion Handover from F-AP",
+                    "Discrepancy Exception Management",
+                    "Direct Sync to Zoho Books & QuickBooks",
+                ],
+                "cta_text": "Start Free AR Pilot",
+                "cta_action": "lead_modal",
+            },
+            {
+                "id": "fleet",
+                "title": "Multi-Entity Fleet & Custom Enterprise",
+                "subtitle": "For multi-branch hospitality groups, commercial enterprises, and practices requiring custom high-volume pipelines.",
+                "price_display": "Enterprise Fleet",
+                "period": "custom dedicated deployment",
+                "badge": "High Volume Fleet",
+                "is_popular": False,
+                "features": [
+                    "Multi-agent fleet orchestration (AP, AR, GL, FR)",
+                    "Multi-branch entity workspace routing",
                     "Dedicated cloud ingestion workers",
-                    "Custom ERP / Database connectors",
-                    "Custom VAT / statutory tax engines",
-                    "Dedicated account manager",
-                    "99.9% uptime SLA guarantee",
+                    "Custom ERP & database connectors",
+                    "Dedicated account manager & 99.9% uptime SLA",
+                    "Priority WhatsApp & Slack channels",
                 ],
                 "cta_text": "Contact Enterprise Team",
                 "cta_action": "whatsapp",
@@ -646,42 +647,42 @@ class PlatformPricingConfig(SQLModel, table=True):
     tiers: List[Dict[str, Any]] = Field(
         default_factory=lambda: [
             {
-                "tier_id": "starter",
-                "name": "Starter Practice",
-                "description": "Solo Bookkeepers & Single Entities",
-                "price_ghs": 850.0,
-                "price_annual_ghs": 8670.0,
+                "tier_id": "f_ap",
+                "name": "Forwarding Accounts Payable (F-AP) Agent",
+                "description": "Autonomous anti-fraud vendor bill OCR, bank verification, Ghana WHT deduction & 1-tap mobile controller approvals",
+                "price_ghs": 500.0,
+                "price_annual_ghs": 5100.0,
                 "document_allowance": 500,
                 "max_clients": 1,
                 "extra_client_price_ghs": 0.0,
-                "overage_rate_ghs": 1.20,
-                "badge": "Single Entity",
-                "is_popular": False,
-            },
-            {
-                "tier_id": "pro",
-                "name": "CPA Firm Pro",
-                "description": "Mid-size Accounting & Advisory Practices",
-                "price_ghs": 2800.0,
-                "price_annual_ghs": 28560.0,
-                "document_allowance": 3000,
-                "max_clients": 15,
-                "extra_client_price_ghs": 150.0,
-                "overage_rate_ghs": 0.90,
-                "badge": "Most Popular for CPAs",
+                "overage_rate_ghs": 1.00,
+                "badge": "Flagship Anti-Fraud Agent",
                 "is_popular": True,
             },
             {
+                "tier_id": "ar",
+                "name": "Daily Accounts Receivable Agent (AR)",
+                "description": "Daily customer waybills & sales slips ingestion with customer rate-card reconciliation & batch customer invoicing",
+                "price_ghs": 500.0,
+                "price_annual_ghs": 5100.0,
+                "document_allowance": 500,
+                "max_clients": 1,
+                "extra_client_price_ghs": 0.0,
+                "overage_rate_ghs": 1.00,
+                "badge": "Revenue Billing Agent",
+                "is_popular": False,
+            },
+            {
                 "tier_id": "enterprise",
-                "name": "Scale & Enterprise",
-                "description": "Large Audit Firms & BPOs",
-                "price_ghs": 6500.0,
-                "price_annual_ghs": 66300.0,
-                "document_allowance": 10000,
-                "max_clients": 50,
-                "extra_client_price_ghs": 120.0,
+                "name": "Multi-Entity Fleet & Custom Enterprise",
+                "description": "Large multi-branch enterprises, hospitality chains, and accounting practices",
+                "price_ghs": 2500.0,
+                "price_annual_ghs": 25500.0,
+                "document_allowance": 5000,
+                "max_clients": 25,
+                "extra_client_price_ghs": 100.0,
                 "overage_rate_ghs": 0.70,
-                "badge": "High Volume",
+                "badge": "Enterprise Fleet",
                 "is_popular": False,
             },
         ],
@@ -1014,6 +1015,17 @@ STOCK_AGENT_TEMPLATES: List[Dict[str, Any]] = [
         "requires_vendor_master": True,
         "default_autonomy": "semi_autonomous",
         "suggested_channels": ["EMAIL", "TELEGRAM", "WHATSAPP"],
+        "ap_policy_config": {
+            "vendor_bank_fraud_strictness": "STRICT_BLOCK",
+            "wht_applicable": True,
+            "default_wht_rate": 0.05,
+            "wht_goods_rate": 0.03,
+            "wht_services_rate": 0.05,
+            "duplicate_window_days": 365,
+            "auto_approve_max_amount": 1000.0,
+            "unregistered_vendor_policy": "HOLD_FOR_APPROVAL",
+            "po_matching_strictness": "EXACT_MATCH",
+        },
     },
     {
         "template_id": "ar",

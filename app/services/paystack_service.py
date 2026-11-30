@@ -219,6 +219,41 @@ class PaystackService:
             org.topup_purchased_total = (org.topup_purchased_total or 0) + slips_count
             applied_action = f"Added {slips_count} rollover booster slips. New balance: {org.topup_document_balance}"
             logger.info(f"Booster pack applied for {org.id}: +{slips_count} slips")
+        elif payment_type == "AGENT_SUBSCRIPTION":
+            agent_slug = str(metadata.get("agent_template_id") or "f-ap").lower()
+            client_slug = str(metadata.get("client_id") or org.id)
+            from app.models.db_models import ClientOrganization, AccountingAgent
+            from sqlalchemy.orm.attributes import flag_modified
+
+            # Update client organization custom config with active agent subscription
+            client = db.get(ClientOrganization, client_slug)
+            if client:
+                cfg_dict = dict(client.custom_config or {})
+                cfg_dict[f"{agent_slug}_subscription"] = {
+                    "status": "ACTIVE",
+                    "paid_at": now.isoformat(),
+                    "expires_at": (now + timedelta(days=30)).isoformat(),
+                    "amount_ghs": amount_ghs,
+                    "reference": reference,
+                }
+                client.custom_config = cfg_dict
+                flag_modified(client, "custom_config")
+                db.add(client)
+
+            # Activate matching agent record if present
+            agent_rec = db.exec(
+                select(AccountingAgent).where(
+                    AccountingAgent.client_id == client_slug,
+                    AccountingAgent.template_id == agent_slug,
+                )
+            ).first()
+            if agent_rec:
+                agent_rec.is_active = True
+                agent_rec.updated_at = now
+                db.add(agent_rec)
+
+            applied_action = f"Activated {agent_slug.upper()} Agent monthly subscription (GHS {amount_ghs:.2f}) until {(now + timedelta(days=30)).strftime('%Y-%m-%d')}"
+            logger.info(f"Agent subscription verified for {client_slug}: {agent_slug}")
         else:
             # Subscription renewal or upgrade
             target_tier = str(metadata.get("plan_tier") or org.plan_tier or "growth").lower()
@@ -241,8 +276,8 @@ class PaystackService:
         db.commit()
         db.refresh(org)
 
-        # Notify via Telegram if configured
-        cls._dispatch_payment_receipt_telegram(org, payment_rec, applied_action)
+        # Notify via Telegram and Mailjet
+        cls._dispatch_payment_receipt_notifications(org, payment_rec, applied_action)
 
         return {
             "status": "success",
@@ -254,30 +289,32 @@ class PaystackService:
         }
 
     @classmethod
-    def _dispatch_payment_receipt_telegram(
+    def _dispatch_payment_receipt_notifications(
         cls,
         org: Organization,
         payment: CustomerPaymentRecord,
         action_note: str,
     ):
-        """Dispatches an administrative receipt notification to the client's registered contact or Telegram."""
+        """Dispatches real-time payment notifications to Platform Admin via Telegram and Mailjet."""
+        cfg = Settings()
+
+        # 1. Dispatch Telegram Alert
         try:
             from app.services.telegram_service import TelegramService
             tg = TelegramService()
             msg = (
-                f"<b>Payment Received & Verified</b>\n\n"
+                f"<b>💰 Payment Verified & Received</b>\n\n"
                 f"<b>Organization:</b> {org.name}\n"
                 f"<b>Amount:</b> {payment.currency} {payment.amount:,.2f}\n"
                 f"<b>Channel:</b> {payment.payment_channel}\n"
                 f"<b>Reference:</b> <code>{payment.transaction_reference}</code>\n"
+                f"<b>Invoice #:</b> <code>{payment.invoice_number}</code>\n"
                 f"<b>Action:</b> {action_note}\n\n"
-                f"<i>F-AP Agent autonomous service active.</i>"
+                f"<i>F-AP Agent accounting service live.</i>"
             )
-            # Find default notification chat
-            cfg = Settings()
             if cfg.TELEGRAM_BOT_TOKEN:
                 import asyncio
-                chat_id = "default"  # Handled by TelegramService mock/default
+                chat_id = "default"
                 try:
                     loop = asyncio.get_running_loop()
                     loop.create_task(tg.send_message(chat_id=chat_id, text=msg))
@@ -285,3 +322,40 @@ class PaystackService:
                     asyncio.run(tg.send_message(chat_id=chat_id, text=msg))
         except Exception as e:
             logger.warning(f"Could not dispatch payment receipt telegram: {e}")
+
+        # 2. Dispatch Mailjet Admin & Customer Receipt Email
+        try:
+            from app.services.mailjet_service import MailjetService
+            import asyncio
+            admin_email = cfg.NOTIFICATION_EMAIL or cfg.effective_root_admin_email
+            subject = f"💰 Payment Received: {org.name} ({payment.currency} {payment.amount:,.2f})"
+            html = f"""
+            <div style="background-color: #f8fafc; padding: 32px 16px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
+              <div style="background: #ffffff; color: #0f172a; padding: 32px; border-radius: 16px; max-width: 580px; margin: 0 auto; border: 1px solid #e2e8f0; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05);">
+                <div style="display: inline-block; padding: 4px 12px; background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 9999px; color: #047857; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 12px;">
+                  💰 Verified Payment
+                </div>
+                <h2 style="color: #0f172a; font-size: 20px; font-weight: 700; margin: 0 0 10px 0;">
+                  Customer Payment Verified
+                </h2>
+                <p style="font-size: 14px; color: #475569; margin: 0 0 16px 0;">
+                  A successful payment has been verified via Paystack:
+                </p>
+                <table style="width: 100%; border-collapse: collapse; font-size: 13px; margin-bottom: 20px;">
+                  <tr style="border-bottom: 1px solid #e2e8f0;"><td style="padding: 8px 0; color: #64748b;">Organization:</td><td style="padding: 8px 0; font-weight: 700; text-align: right;">{org.name}</td></tr>
+                  <tr style="border-bottom: 1px solid #e2e8f0;"><td style="padding: 8px 0; color: #64748b;">Invoice #:</td><td style="padding: 8px 0; font-family: monospace; text-align: right;">{payment.invoice_number}</td></tr>
+                  <tr style="border-bottom: 1px solid #e2e8f0;"><td style="padding: 8px 0; color: #64748b;">Amount:</td><td style="padding: 8px 0; font-weight: 700; color: #059669; text-align: right;">{payment.currency} {payment.amount:,.2f}</td></tr>
+                  <tr style="border-bottom: 1px solid #e2e8f0;"><td style="padding: 8px 0; color: #64748b;">Channel:</td><td style="padding: 8px 0; text-align: right;">{payment.payment_channel}</td></tr>
+                  <tr style="border-bottom: 1px solid #e2e8f0;"><td style="padding: 8px 0; color: #64748b;">Reference:</td><td style="padding: 8px 0; font-family: monospace; text-align: right;">{payment.transaction_reference}</td></tr>
+                  <tr><td style="padding: 8px 0; color: #64748b;">Provisioned Action:</td><td style="padding: 8px 0; font-weight: 600; text-align: right;">{action_note}</td></tr>
+                </table>
+              </div>
+            </div>
+            """
+            try:
+                loop = asyncio.get_running_loop()
+                loop.create_task(MailjetService.send_email(to_email=admin_email, subject=subject, html_content=html, recipient_name="S4 Finance"))
+            except RuntimeError:
+                asyncio.run(MailjetService.send_email(to_email=admin_email, subject=subject, html_content=html, recipient_name="S4 Finance"))
+        except Exception as e:
+            logger.warning(f"Could not dispatch payment receipt email: {e}")

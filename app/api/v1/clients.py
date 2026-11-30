@@ -2,16 +2,18 @@
 
 import asyncio
 import copy
+import csv
+import io
 from typing import List, Dict, Any, Optional
 import re
 from datetime import datetime, timezone
-from fastapi import APIRouter, HTTPException, BackgroundTasks, Depends, UploadFile, File, Form, Query
-from sqlmodel import Session, select, or_
+from fastapi import APIRouter, HTTPException, BackgroundTasks, Depends, UploadFile, File, Form, Query, Response
+from sqlmodel import Session, select, or_, func
 from sqlalchemy.orm.attributes import flag_modified
 from pydantic import BaseModel, Field
 
 from app.db.session import get_db_session
-from app.models.db_models import ClientOrganization, StagedTransaction, AccountingAgent
+from app.models.db_models import ClientOrganization, StagedTransaction, AccountingAgent, ClientVendor
 from app.strategies.factory import StrategyFactory
 from app.strategies.base import SourceDocument, SourceType
 from app.services.onedrive_service import OneDriveService
@@ -1050,6 +1052,21 @@ async def activate_stock_agent_for_client(
     clean_tmpl = re.sub(r"[^a-zA-Z0-9]+", "-", template_id.lower()).strip("-")
     virtual_email = f"{clean_client}.{clean_tmpl}@{domain}"
 
+    source_type = "email" if section == "AP" else (template_dict.get("source_type") or "email")
+    ap_policy_config = template_dict.get("ap_policy_config")
+    if section == "AP" and not ap_policy_config:
+        ap_policy_config = {
+            "vendor_bank_fraud_strictness": "STRICT_BLOCK",
+            "wht_applicable": True,
+            "default_wht_rate": 0.05,
+            "wht_goods_rate": 0.03,
+            "wht_services_rate": 0.05,
+            "duplicate_window_days": 365,
+            "auto_approve_max_amount": 1000.0,
+            "unregistered_vendor_policy": "HOLD_FOR_APPROVAL",
+            "po_matching_strictness": "EXACT_MATCH",
+        }
+
     agent_entry: Dict[str, Any] = {
         "id": agent_id,
         "name": agent_name,
@@ -1057,6 +1074,7 @@ async def activate_stock_agent_for_client(
         "section": section,
         "pipeline_type": section,
         "entity_type": entity_type,
+        "source_type": source_type,
         "template_id": template_id,
         "autonomy_level": autonomy,
         "preferred_channel": (template_dict.get("suggested_channels") or ["EMAIL"])[0],
@@ -1070,6 +1088,7 @@ async def activate_stock_agent_for_client(
         "badge": template_dict.get("badge"),
         "icon": template_dict.get("icon", "Bot"),
         "created_at": datetime.now(timezone.utc).isoformat(),
+        "ap_policy_config": ap_policy_config,
     }
 
     # Enrich metadata for complete webhooks and routing
@@ -1135,12 +1154,497 @@ async def activate_stock_agent_for_client(
         },
     )
 
+    # Real-Time Platform Admin Notifications via Mailjet & Telegram
+    try:
+        from app.services.mailjet_service import MailjetService
+        admin_email = settings.NOTIFICATION_EMAIL or settings.effective_root_admin_email
+        alert_subject = f"⚡ New Agent Activated: {client.name} - [{agent_name}]"
+        alert_html = f"""
+        <div style="background-color: #f8fafc; padding: 32px 16px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
+          <div style="background: #ffffff; color: #0f172a; padding: 32px; border-radius: 16px; max-width: 580px; margin: 0 auto; border: 1px solid #e2e8f0;">
+            <div style="display: inline-block; padding: 4px 12px; background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 9999px; color: #15803d; font-size: 11px; font-weight: 700; text-transform: uppercase;">
+              ⚡ Agent Activation
+            </div>
+            <h2 style="color: #0f172a; font-size: 20px; font-weight: 700; margin: 12px 0;">
+              Agent Activated for {client.name}
+            </h2>
+            <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
+              <tr style="border-bottom: 1px solid #e2e8f0;"><td style="padding: 8px 0; color: #64748b;">Client Organization:</td><td style="padding: 8px 0; font-weight: 700; text-align: right;">{client.name} ({client.id})</td></tr>
+              <tr style="border-bottom: 1px solid #e2e8f0;"><td style="padding: 8px 0; color: #64748b;">Agent Name:</td><td style="padding: 8px 0; font-weight: 700; color: #0284c7; text-align: right;">{agent_name}</td></tr>
+              <tr style="border-bottom: 1px solid #e2e8f0;"><td style="padding: 8px 0; color: #64748b;">Template / Section:</td><td style="padding: 8px 0; text-align: right;">{template_id} / {section}</td></tr>
+              <tr style="border-bottom: 1px solid #e2e8f0;"><td style="padding: 8px 0; color: #64748b;">Virtual Mailbox:</td><td style="padding: 8px 0; font-family: monospace; text-align: right;">{virtual_email}</td></tr>
+              <tr><td style="padding: 8px 0; color: #64748b;">Autonomy Level:</td><td style="padding: 8px 0; text-align: right;">{autonomy}</td></tr>
+            </table>
+          </div>
+        </div>
+        """
+        asyncio.create_task(MailjetService.send_email(to_email=admin_email, subject=alert_subject, html_content=alert_html, recipient_name="S4 Operations"))
+    except Exception as e:
+        logger.warning(f"Could not dispatch agent activation email: {e}")
+
+    try:
+        from app.services.telegram_service import TelegramService
+        tg = TelegramService()
+        tg_text = (
+            f"<b>⚡ Agent Activated</b>\n\n"
+            f"<b>Client:</b> {client.name} ({client.id})\n"
+            f"<b>Agent:</b> {agent_name}\n"
+            f"<b>Template:</b> {template_id} ({section})\n"
+            f"<b>Mailbox:</b> <code>{virtual_email}</code>\n"
+            f"<b>Autonomy:</b> {autonomy}"
+        )
+        if settings.TELEGRAM_BOT_TOKEN:
+            asyncio.create_task(tg.send_message(chat_id="default", text=tg_text))
+    except Exception as e:
+        logger.warning(f"Could not dispatch agent activation telegram: {e}")
+
     return {
         "success": True,
         "message": f"Successfully activated {agent_name} for {client.name}.",
         "agent": enriched_agent,
         "agents": client.agents,
     }
+
+
+# -------------------------------------------------------------------------
+# Subscriber Self-Serve Vendor Master & Bank Fraud Shield Endpoints
+# -------------------------------------------------------------------------
+
+class CreateClientVendorPayload(BaseModel):
+    vendor_name: str = Field(..., description="Legal vendor name")
+    tin_number: Optional[str] = None
+    bank_name: Optional[str] = None
+    bank_branch: Optional[str] = None
+    account_number: Optional[str] = None
+    bank_account_number: Optional[str] = None
+    account_name: Optional[str] = None
+    momo_number: Optional[str] = None
+    momo_network: Optional[str] = None
+    momo_name: Optional[str] = None
+    default_wht_rate: float = Field(default=0.03)
+    payment_terms: str = Field(default="Net 14")
+    contact_email: Optional[str] = None
+    contact_phone: Optional[str] = None
+    preferred_channel: str = Field(default="EMAIL")
+    status: str = Field(default="APPROVED")
+    notes: Optional[str] = None
+
+
+class ImportClientVendorsCsvPayload(BaseModel):
+    csv_content: str = Field(..., description="Raw CSV string")
+
+
+@router.post("/{client_id}/vendors/sync-from-erp", summary="Sync Vendor Contacts from Zoho Books into Master")
+async def sync_client_vendors_from_erp(
+    client_id: str,
+    db: Session = Depends(get_db_session),
+) -> Dict[str, Any]:
+    """
+    Connects to the client's configured cloud accounting software (Zoho Books)
+    and synchronizes active vendor contacts into the ClientVendor anti-fraud master table.
+    Identifies vendors missing bank details and flags them for controller attention.
+    """
+    client = db.exec(select(ClientOrganization).where(ClientOrganization.id == client_id)).first()
+    if not client:
+        raise HTTPException(status_code=404, detail=f"Client '{client_id}' not found.")
+
+    from app.services.zoho_service import ZohoBooksService
+    effective_org = client.zoho_org_id or (client.custom_config or {}).get("zoho_organization_id")
+    if not effective_org:
+        return {
+            "success": False,
+            "message": f"Client '{client.name}' does not have a Zoho Books Organization ID configured. Please configure Zoho in Settings.",
+            "synced_count": 0,
+            "new_count": 0,
+            "pending_bank_count": 0,
+            "vendors": [],
+        }
+
+    try:
+        zoho = ZohoBooksService(org_id=effective_org)
+        active_vendors = await zoho.fetch_active_vendors()
+    except Exception as e:
+        logger.warning(f"Could not fetch vendors from Zoho for {client_id}: {e}")
+        return {
+            "success": False,
+            "message": f"Failed to connect to Zoho Books: {str(e)}",
+            "synced_count": 0,
+            "new_count": 0,
+            "pending_bank_count": 0,
+            "vendors": [],
+        }
+
+    new_count = 0
+    updated_count = 0
+    now = datetime.now(timezone.utc)
+
+    for c in active_vendors:
+        if isinstance(c, dict):
+            company_name = c.get("company_name") or c.get("vendor_name")
+            contact_name = c.get("contact_name")
+            contact_id = c.get("contact_id")
+            email = c.get("email")
+            tin = c.get("tin") or c.get("tin_number")
+        else:
+            company_name = getattr(c, "company_name", None) or getattr(c, "vendor_name", None)
+            contact_name = getattr(c, "contact_name", None)
+            contact_id = getattr(c, "contact_id", None)
+            email = getattr(c, "email", None)
+            tin = getattr(c, "tin", None) or getattr(c, "tin_number", None)
+
+        v_name = (company_name or contact_name or "").strip()
+        if not v_name:
+            continue
+
+        existing = db.exec(
+            select(ClientVendor).where(
+                ClientVendor.client_id == client.id,
+                func.lower(ClientVendor.vendor_name) == func.lower(v_name),
+            )
+        ).first()
+
+        if not existing:
+            new_v = ClientVendor(
+                client_id=client.id,
+                vendor_name=v_name,
+                vendor_code=contact_id,
+                tin_number=tin,
+                contact_email=email if email and "@" in email else None,
+                default_wht_rate=0.03,
+                payment_terms="Net 14",
+                preferred_channel="EMAIL",
+                status="APPROVED",
+                created_at=now,
+                updated_at=now,
+            )
+            db.add(new_v)
+            new_count += 1
+        else:
+            changed = False
+            if not existing.vendor_code and contact_id:
+                existing.vendor_code = contact_id
+                changed = True
+            if not existing.tin_number and tin:
+                existing.tin_number = tin
+                changed = True
+            if not existing.contact_email and email and "@" in email:
+                existing.contact_email = email
+                changed = True
+            if changed:
+                existing.updated_at = now
+                db.add(existing)
+                updated_count += 1
+
+    db.commit()
+
+    all_vendors = db.exec(
+        select(ClientVendor).where(ClientVendor.client_id == client.id).order_by(ClientVendor.vendor_name)
+    ).all()
+
+    vendors_out = []
+    pending_bank_count = 0
+    for v in all_vendors:
+        has_bank = bool(v.account_number or v.momo_number)
+        if not has_bank:
+            pending_bank_count += 1
+        v_dict = v.model_dump()
+        v_dict["bank_details_pending"] = not has_bank
+        vendors_out.append(v_dict)
+
+    return {
+        "success": True,
+        "message": f"Synchronized {len(active_vendors)} vendors from Zoho Books ({new_count} new, {pending_bank_count} need bank details).",
+        "synced_count": len(active_vendors),
+        "new_count": new_count,
+        "updated_count": updated_count,
+        "pending_bank_count": pending_bank_count,
+        "total_vendors": len(all_vendors),
+        "vendors": vendors_out,
+    }
+
+
+@router.get("/{client_id}/vendors", summary="List Client Approved Vendor Master")
+async def list_client_vendors(
+    client_id: str,
+    db: Session = Depends(get_db_session),
+) -> Dict[str, Any]:
+    """Lists all approved vendor master records for the client organization with bank detail status."""
+    vendors = db.exec(
+        select(ClientVendor).where(ClientVendor.client_id == client_id).order_by(ClientVendor.vendor_name)
+    ).all()
+
+    vendors_out = []
+    pending_bank_count = 0
+    for v in vendors:
+        has_bank = bool(v.account_number or v.momo_number)
+        if not has_bank:
+            pending_bank_count += 1
+        v_dict = v.model_dump()
+        v_dict["bank_details_pending"] = not has_bank
+        vendors_out.append(v_dict)
+
+    return {
+        "client_id": client_id,
+        "total": len(vendors),
+        "pending_bank_count": pending_bank_count,
+        "vendors": vendors_out,
+    }
+
+
+@router.post("/{client_id}/vendors", summary="Create or Update Client Vendor Record")
+async def upsert_client_vendor(
+    client_id: str,
+    payload: CreateClientVendorPayload,
+    db: Session = Depends(get_db_session),
+) -> Dict[str, Any]:
+    """Creates or updates an approved vendor record with bank account or MoMo numbers."""
+    v_name = payload.vendor_name.strip()
+    if not v_name:
+        raise HTTPException(status_code=400, detail="Vendor name is required.")
+
+    existing = db.exec(
+        select(ClientVendor).where(
+            ClientVendor.client_id == client_id,
+            func.lower(ClientVendor.vendor_name) == func.lower(v_name),
+        )
+    ).first()
+
+    now = datetime.now(timezone.utc)
+    if not existing:
+        existing = ClientVendor(
+            client_id=client_id,
+            vendor_name=v_name,
+            created_at=now,
+        )
+
+    raw_acc = payload.account_number or payload.bank_account_number
+    existing.account_number = raw_acc.strip() if raw_acc else None
+    existing.tin_number = payload.tin_number.strip() if payload.tin_number else None
+    existing.bank_name = payload.bank_name.strip() if payload.bank_name else None
+    existing.bank_branch = payload.bank_branch.strip() if payload.bank_branch else None
+    existing.account_name = payload.account_name.strip() if payload.account_name else None
+    existing.momo_number = payload.momo_number.strip() if payload.momo_number else None
+    existing.momo_network = payload.momo_network.strip() if payload.momo_network else None
+    existing.momo_name = payload.momo_name.strip() if payload.momo_name else None
+    existing.default_wht_rate = payload.default_wht_rate
+    existing.payment_terms = payload.payment_terms or "Net 14"
+    existing.contact_email = payload.contact_email.strip() if payload.contact_email else None
+    existing.contact_phone = payload.contact_phone.strip() if payload.contact_phone else None
+    existing.preferred_channel = payload.preferred_channel.upper() if payload.preferred_channel else "EMAIL"
+    existing.status = payload.status.upper() if payload.status else "APPROVED"
+    existing.notes = payload.notes
+    existing.updated_at = now
+
+    db.add(existing)
+    db.commit()
+    db.refresh(existing)
+
+    v_dict = existing.model_dump()
+    v_dict["bank_account_number"] = existing.account_number
+    v_dict["bank_details_pending"] = not bool(existing.account_number or existing.momo_number)
+    return {"success": True, "vendor": v_dict}
+
+
+@router.post("/{client_id}/vendors/import-csv", summary="Import Client Vendors via CSV (Self-Serve)")
+async def import_client_vendors_csv(
+    client_id: str,
+    payload: ImportClientVendorsCsvPayload,
+    db: Session = Depends(get_db_session),
+) -> Dict[str, Any]:
+    """Parses and imports vendor bank details from CSV text for the client's anti-fraud database."""
+    if not payload.csv_content or not payload.csv_content.strip():
+        raise HTTPException(status_code=400, detail="CSV content is empty.")
+
+    reader = csv.DictReader(io.StringIO(payload.csv_content.strip()))
+    imported_count = 0
+    errors: List[str] = []
+    now = datetime.now(timezone.utc)
+
+    for idx, row in enumerate(reader, start=1):
+        v_name = (row.get("vendor_name") or row.get("Vendor Name") or "").strip()
+        if not v_name:
+            errors.append(f"Row {idx}: Missing vendor_name, skipping.")
+            continue
+
+        raw_wht = str(row.get("default_wht_rate") or row.get("wht_rate") or "0.03").replace("%", "").strip()
+        try:
+            wht_val = float(raw_wht)
+            if wht_val > 1.0:
+                wht_val = wht_val / 100.0
+        except Exception:
+            wht_val = 0.03
+
+        existing = db.exec(
+            select(ClientVendor).where(
+                ClientVendor.client_id == client_id,
+                func.lower(ClientVendor.vendor_name) == func.lower(v_name),
+            )
+        ).first()
+
+        if not existing:
+            existing = ClientVendor(client_id=client_id, vendor_name=v_name, created_at=now)
+
+        existing.tin_number = (row.get("tin_number") or row.get("tin") or row.get("TIN") or existing.tin_number or "").strip() or None
+        existing.bank_name = (row.get("bank_name") or row.get("Bank") or existing.bank_name or "").strip() or None
+        existing.bank_branch = (row.get("bank_branch") or row.get("Branch") or existing.bank_branch or "").strip() or None
+        existing.account_number = (row.get("account_number") or row.get("bank_account_number") or row.get("Account Number") or existing.account_number or "").strip() or None
+        existing.account_name = (row.get("account_name") or row.get("Account Name") or existing.account_name or "").strip() or None
+        existing.momo_number = (row.get("momo_number") or row.get("MoMo Number") or existing.momo_number or "").strip() or None
+        existing.momo_network = (row.get("momo_network") or row.get("Network") or existing.momo_network or "").strip() or None
+        existing.momo_name = (row.get("momo_name") or row.get("MoMo Name") or existing.momo_name or "").strip() or None
+        existing.default_wht_rate = wht_val
+        existing.payment_terms = (row.get("payment_terms") or row.get("Terms") or existing.payment_terms or "Net 14").strip()
+        existing.contact_email = (row.get("contact_email") or row.get("Email") or existing.contact_email or "").strip() or None
+        existing.contact_phone = (row.get("contact_phone") or row.get("Phone") or existing.contact_phone or "").strip() or None
+        existing.preferred_channel = (row.get("preferred_channel") or row.get("Channel") or existing.preferred_channel or "EMAIL").strip().upper()
+        existing.status = "APPROVED"
+        existing.updated_at = now
+
+        db.add(existing)
+        imported_count += 1
+
+    db.commit()
+    return {
+        "success": True,
+        "imported_count": imported_count,
+        "errors": errors,
+        "message": f"Successfully imported/updated {imported_count} vendor records."
+    }
+
+
+@router.get("/{client_id}/vendors/template-csv", summary="Download Vendor Master CSV Template")
+async def download_vendor_template_csv(client_id: str) -> Response:
+    """Returns a downloadable CSV template for bulk vendor master bank and tax upload."""
+    sample_csv = (
+        "vendor_name,tin_number,bank_name,bank_branch,account_number,account_name,momo_number,momo_network,default_wht_rate,payment_terms,contact_email,contact_phone\n"
+        "Ghacem Ghana Ltd,P0001234567,Ecobank Ghana,Ridge Branch,1441001234567,Ghacem Ghana Ltd,,0.03,Net 30,invoices@ghacem.com,0244123456\n"
+        "TotalEnergies Ghana,P0009876543,Standard Chartered,High Street,0100123456700,TotalEnergies Ghana,,0.03,Net 14,billing@totalenergies.com.gh,0201234567\n"
+        "Kofi Mensah Logistics,C0004567890,,,,,0244998877,MTN,0.05,Due on Receipt,kofi@mensahlogistics.com,0244998877\n"
+    )
+    return Response(
+        content=sample_csv,
+        media_type="text/csv",
+        headers={"Content-Disposition": f"attachment; filename=vendor_master_template_{client_id}.csv"},
+    )
+
+
+# -------------------------------------------------------------------------
+# Regulatory Reporting: Ghana GRA Monthly Withholding Tax Schedule (Act 896)
+# -------------------------------------------------------------------------
+
+@router.get("/{client_id}/reports/wht-schedule", summary="Download Ghana GRA Monthly WHT Schedule (Act 896)")
+async def download_gra_wht_schedule(
+    client_id: str,
+    month: Optional[str] = Query(default=None, description="Month in YYYY-MM format, e.g. 2026-11"),
+    db: Session = Depends(get_db_session),
+) -> Response:
+    """
+    Generates a statutory Ghana Revenue Authority (GRA) Withholding Tax Return Schedule
+    under Act 896 in CSV format for direct portal upload and supplier credit verification.
+    """
+    client = db.exec(select(ClientOrganization).where(ClientOrganization.id == client_id)).first()
+    if not client:
+        raise HTTPException(status_code=404, detail=f"Client '{client_id}' not found.")
+
+    query = select(StagedTransaction).where(
+        StagedTransaction.client_id == client.id,
+        StagedTransaction.entity_type == "ap_vendor_bill",
+        StagedTransaction.status.in_(["APPROVED", "BILLED"]),
+    )
+    all_bills = db.exec(query).all()
+
+    # Filter by month if provided
+    if month and len(month) == 7:
+        all_bills = [b for b in all_bills if str(b.transaction_date or "").startswith(month)]
+
+    csv_buf = io.StringIO()
+    writer = csv.writer(csv_buf)
+
+    # GRA Return Header
+    period_label = month or datetime.now(timezone.utc).strftime("%Y-%m")
+    writer.writerow(["GHANA REVENUE AUTHORITY - WITHHOLDING TAX RETURN (ACT 896)"])
+    writer.writerow(["Withholding Agent (Company):", client.name])
+    writer.writerow(["Client ID / Taxpayer Reference:", client.id])
+    writer.writerow(["Assessment / Tax Period:", period_label])
+    writer.writerow([])
+
+    # Table Header
+    writer.writerow([
+        "Line #",
+        "Vendor Business Name",
+        "Vendor TIN",
+        "Bill / Invoice Number",
+        "Transaction Date",
+        "Expense Description",
+        "Gross Bill Amount (GHS)",
+        "WHT Rate (%)",
+        "WHT Deducted (GHS)",
+        "Net Paid to Vendor (GHS)",
+        "Source File",
+    ])
+
+    total_gross = 0.0
+    total_wht = 0.0
+    total_net = 0.0
+    line_no = 1
+
+    for b in all_bills:
+        meta = b.metadata_json or {}
+        tax_meta = meta.get("tax_breakdown") or {}
+        wht_amt = float(tax_meta.get("wht_amount") or meta.get("wht_amount") or 0.0)
+        
+        gross_amt = float(b.total_amount or 0.0)
+        wht_rate = float(tax_meta.get("wht_rate") or meta.get("wht_rate") or 0.03)
+
+        if wht_amt == 0.0 and gross_amt > 0:
+            wht_amt = round(gross_amt * wht_rate, 2)
+
+        net_amt = round(gross_amt - wht_amt, 2)
+        v_name = meta.get("vendor_name") or b.category_or_account or "Vendor"
+        v_tin = meta.get("vendor_tin") or ""
+        inv_no = meta.get("invoice_number") or b.accounting_ref_id or b.source_identifier or f"BILL-{b.id}"
+
+        total_gross += gross_amt
+        total_wht += wht_amt
+        total_net += net_amt
+
+        writer.writerow([
+            line_no,
+            v_name,
+            v_tin,
+            inv_no,
+            b.transaction_date,
+            b.item_or_description,
+            f"{gross_amt:,.2f}",
+            f"{wht_rate * 100:.1f}%",
+            f"{wht_amt:,.2f}",
+            f"{net_amt:,.2f}",
+            b.source_file_name or "",
+        ])
+        line_no += 1
+
+    # Totals Row
+    writer.writerow([])
+    writer.writerow([
+        "TOTALS",
+        f"{line_no - 1} Transactions",
+        "",
+        "",
+        "",
+        "",
+        f"{total_gross:,.2f}",
+        "",
+        f"{total_wht:,.2f}",
+        f"{total_net:,.2f}",
+        "",
+    ])
+
+    filename = f"gra_wht_schedule_{client.id}_{period_label}.csv"
+    return Response(
+        content=csv_buf.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
+    )
 
 
 def _persist_agent_pipeline_run_stats(

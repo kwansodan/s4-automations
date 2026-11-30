@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import type {
   IngestionPipeline,
   AccountingSection,
@@ -11,6 +11,7 @@ import type {
   InvoiceDateRule,
   PaymentTermsRule,
   AgentAutonomyLevel,
+  APAgentPolicyConfig,
 } from '../../types/client';
 import { ACCOUNTING_PLATFORMS } from '../../types/client';
 import {
@@ -19,6 +20,9 @@ import {
   fetchChartOfAccounts,
   fetchClientBankAccounts,
   updateWatchedAccounts,
+  fetchClientVendors,
+  syncClientVendorsFromErp,
+  importClientVendorsCsv,
 } from '../../lib/api';
 import { useAutomation } from '../../context/AutomationContext';
 import {
@@ -58,6 +62,8 @@ import {
   Plus,
   Scale,
   BarChart3,
+  ShieldCheck,
+  Download,
 } from 'lucide-react';
 
 interface PipelineSetupWizardModalProps {
@@ -427,6 +433,59 @@ export const PipelineSetupWizardModal: React.FC<PipelineSetupWizardModalProps> =
     'executive_commentary',
   ]);
 
+  // Accounts Payable & Anti-Fraud Policy State
+  const [apBankFraudStrictness, setApBankFraudStrictness] = useState<'STRICT_BLOCK' | 'FLAG_ANOMALY' | 'DISABLED'>('STRICT_BLOCK');
+  const [apWhtApplicable, setApWhtApplicable] = useState<boolean>(true);
+  const [apWhtGoodsRate, setApWhtGoodsRate] = useState<number>(3.0);
+  const [apWhtServicesRate, setApWhtServicesRate] = useState<number>(5.0);
+  const [apDuplicateWindowDays, setApDuplicateWindowDays] = useState<number>(365);
+  const [apAutoApproveMaxAmount, setApAutoApproveMaxAmount] = useState<number>(1000);
+  const [apUnregisteredVendorPolicy, setApUnregisteredVendorPolicy] = useState<'HOLD_FOR_APPROVAL' | 'PROVISIONAL_DRAFT' | 'AUTO_PROVISION'>('HOLD_FOR_APPROVAL');
+  const [apPoMatchingStrictness, setApPoMatchingStrictness] = useState<'EXACT_MATCH' | 'TOLERANCE_2_PERCENT' | 'NONE'>('EXACT_MATCH');
+
+  // Vendor Master & Anti-Fraud States (AP Agent)
+  const [syncedVendorCount, setSyncedVendorCount] = useState<number | null>(null);
+  const [pendingBankCount, setPendingBankCount] = useState<number | null>(null);
+  const [isSyncingVendors, setIsSyncingVendors] = useState(false);
+  const [isImportingVendors, setIsImportingVendors] = useState(false);
+  const [vendorSyncMessage, setVendorSyncMessage] = useState<string | null>(null);
+  const [copilotDisclaimerAccepted, setCopilotDisclaimerAccepted] = useState(false);
+  const vendorCsvInputRef = useRef<HTMLInputElement>(null);
+
+  const handleSyncVendorsFromErp = async () => {
+    if (!clientId) return;
+    setIsSyncingVendors(true);
+    setVendorSyncMessage(null);
+    try {
+      const res = await syncClientVendorsFromErp(clientId);
+      setSyncedVendorCount(res.total_vendors || res.synced_count);
+      setPendingBankCount(res.pending_bank_count);
+      setVendorSyncMessage(`Successfully synced ${res.synced_count} vendors (${res.pending_bank_count} pending bank details).`);
+    } catch (err: any) {
+      setVendorSyncMessage(`Sync notice: ${err.message || 'Could not connect to accounting software'}`);
+    } finally {
+      setIsSyncingVendors(false);
+    }
+  };
+
+  const handleImportVendorsCsv = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !clientId) return;
+    setIsImportingVendors(true);
+    setVendorSyncMessage(null);
+    try {
+      const text = await file.text();
+      const res = await importClientVendorsCsv(clientId, text);
+      setSyncedVendorCount(res.imported_count);
+      setVendorSyncMessage(`Imported ${res.imported_count} vendors from CSV.`);
+    } catch (err: any) {
+      setVendorSyncMessage(`CSV import error: ${err.message}`);
+    } finally {
+      setIsImportingVendors(false);
+      if (vendorCsvInputRef.current) vendorCsvInputRef.current.value = '';
+    }
+  };
+
   // Probing State
   const [isProbing, setIsProbing] = useState<boolean>(false);
   const [probeResult, setProbeResult] = useState<{ success: boolean; message: string; details?: any; detected_month_folders?: string[]; suggested_hierarchy?: string } | null>(null);
@@ -645,6 +704,17 @@ export const PipelineSetupWizardModal: React.FC<PipelineSetupWizardModalProps> =
             setFrIncludedStatements(f.included_statements);
           }
         }
+        if (initialPipeline.ap_policy_config) {
+          const a = initialPipeline.ap_policy_config;
+          setApBankFraudStrictness(a.vendor_bank_fraud_strictness || 'STRICT_BLOCK');
+          setApWhtApplicable(a.wht_applicable !== false);
+          setApWhtGoodsRate(typeof a.wht_goods_rate === 'number' ? a.wht_goods_rate * 100 : 3.0);
+          setApWhtServicesRate(typeof a.wht_services_rate === 'number' ? a.wht_services_rate * 100 : 5.0);
+          setApDuplicateWindowDays(a.duplicate_window_days ?? 365);
+          setApAutoApproveMaxAmount(typeof a.auto_approve_max_amount === 'number' ? a.auto_approve_max_amount : 1000);
+          setApUnregisteredVendorPolicy(a.unregistered_vendor_policy || 'HOLD_FOR_APPROVAL');
+          setApPoMatchingStrictness(a.po_matching_strictness || 'EXACT_MATCH');
+        }
         if (initialPipeline.watched_accounts && Array.isArray(initialPipeline.watched_accounts)) {
           const legacyGl = new Set(['6990', '850', '999', 'suspense', 'uncategorized', 'all']);
           const cleaned = initialPipeline.watched_accounts.filter(
@@ -667,9 +737,20 @@ export const PipelineSetupWizardModal: React.FC<PipelineSetupWizardModalProps> =
           setSourceType('bank_feed');
           setDefaultAccountCode('1001 - Main Operating Bank Account');
         } else if (initialSec === 'AP') {
+          setName(`${clientName} F-AP Agent`);
           setEntityType('ap_vendor_bill');
-          setSourceType('google_drive');
+          setSourceType('email');
           setDefaultAccountCode('5000 - Cost of Goods Sold (Inventory)');
+          setScheduleFrequency('realtime_event');
+          setCronScheduleHuman('Real-Time on Inbound Email/WhatsApp');
+          setApBankFraudStrictness('STRICT_BLOCK');
+          setApWhtApplicable(true);
+          setApWhtGoodsRate(3.0);
+          setApWhtServicesRate(5.0);
+          setApDuplicateWindowDays(365);
+          setApAutoApproveMaxAmount(1000);
+          setApUnregisteredVendorPolicy('HOLD_FOR_APPROVAL');
+          setApPoMatchingStrictness('EXACT_MATCH');
         } else if (initialSec === 'GL') {
           setName('General Ledger & Closing Accountant');
           setEntityType('gl_journal');
@@ -916,6 +997,17 @@ export const PipelineSetupWizardModal: React.FC<PipelineSetupWizardModalProps> =
           reporting_frequency: frReportingFrequency,
           included_statements: frIncludedStatements,
           is_audited: false,
+        } : undefined,
+        ap_policy_config: section === 'AP' ? {
+          vendor_bank_fraud_strictness: apBankFraudStrictness,
+          wht_applicable: apWhtApplicable,
+          default_wht_rate: Number(apWhtServicesRate) / 100.0,
+          wht_goods_rate: Number(apWhtGoodsRate) / 100.0,
+          wht_services_rate: Number(apWhtServicesRate) / 100.0,
+          duplicate_window_days: Number(apDuplicateWindowDays),
+          auto_approve_max_amount: Number(apAutoApproveMaxAmount),
+          unregistered_vendor_policy: apUnregisteredVendorPolicy,
+          po_matching_strictness: apPoMatchingStrictness,
         } : undefined,
         source_config: {
           folder_structure: folderStructure,
@@ -1667,6 +1759,257 @@ export const PipelineSetupWizardModal: React.FC<PipelineSetupWizardModalProps> =
                 </div>
               )}
 
+              {/* Accounts Payable & Anti-Fraud Policies Configuration */}
+              {section === 'AP' && (
+                <div className="p-4 bg-emerald-950/20 border border-emerald-800/40 rounded-xl space-y-3.5 mt-2">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                      <label className="text-xs font-semibold text-white">
+                        Accounts Payable &amp; Anti-Fraud Policies
+                      </label>
+                    </div>
+                    <span className="text-[10px] font-mono font-bold text-emerald-300 bg-emerald-950/80 border border-emerald-700/50 px-2 py-0.5 rounded-full">
+                      Anti-Fraud &amp; Tax Safeguards
+                    </span>
+                  </div>
+
+                  <p className="text-[11px] text-slate-400 leading-relaxed">
+                    Configure anti-fraud safeguards, approved vendor master bank matching strictness, Ghana GRA Withholding Tax (Act 896), and duplicate bill detection window for this client.
+                  </p>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-300 mb-1">
+                        Vendor Master Bank Verification Strictness
+                      </label>
+                      <select
+                        value={apBankFraudStrictness}
+                        onChange={(e) => setApBankFraudStrictness(e.target.value as any)}
+                        className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+                      >
+                        <option value="STRICT_BLOCK">Strict Block (Halt bill creation and alert controller)</option>
+                        <option value="FLAG_ANOMALY">Flag Anomaly (Create bill draft but hold for review)</option>
+                        <option value="DISABLED">Disabled (Bypass bank account verification)</option>
+                      </select>
+                      <span className="text-[10px] text-slate-500 mt-0.5 block">
+                        Cross-checks invoice bank and MoMo against approved vendor master.
+                      </span>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-300 mb-1">
+                        Unregistered Vendor Policy
+                      </label>
+                      <select
+                        value={apUnregisteredVendorPolicy}
+                        onChange={(e) => setApUnregisteredVendorPolicy(e.target.value as any)}
+                        className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+                      >
+                        <option value="HOLD_FOR_APPROVAL">Hold For Approval (Require manual controller sign-off)</option>
+                        <option value="PROVISIONAL_DRAFT">Provisional Draft (Draft bill with provisional tag)</option>
+                        <option value="AUTO_PROVISION">Auto Provision (Create vendor contact automatically)</option>
+                      </select>
+                      <span className="text-[10px] text-slate-500 mt-0.5 block">
+                        Action when an invoice is received from an unrecognized supplier.
+                      </span>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-300 mb-1">
+                        Duplicate Bill Prevention Window
+                      </label>
+                      <select
+                        value={apDuplicateWindowDays}
+                        onChange={(e) => setApDuplicateWindowDays(parseInt(e.target.value) || 365)}
+                        className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+                      >
+                        <option value={365}>365 Days (Full Fiscal Year Lookback)</option>
+                        <option value={180}>180 Days (Half Year Lookback)</option>
+                        <option value={90}>90 Days (Quarterly Lookback)</option>
+                        <option value={0}>Disabled (No Duplicate Check)</option>
+                      </select>
+                      <span className="text-[10px] text-slate-500 mt-0.5 block">
+                        Prevents multi-vector duplicate bill submission and SHA-256 collision.
+                      </span>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-300 mb-1">
+                        Max Autopilot Auto-Approval (GHS)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="100"
+                        value={apAutoApproveMaxAmount}
+                        onChange={(e) => setApAutoApproveMaxAmount(parseFloat(e.target.value) || 0)}
+                        className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+                      />
+                      <span className="text-[10px] text-slate-500 mt-0.5 block">
+                        Bills above this amount always require 1-tap controller confirmation.
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="pt-2 border-t border-emerald-900/40 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          id="ap-wht-toggle"
+                          checked={apWhtApplicable}
+                          onChange={(e) => setApWhtApplicable(e.target.checked)}
+                          className="rounded border-slate-700 bg-slate-900 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                        />
+                        <label htmlFor="ap-wht-toggle" className="text-xs font-medium text-slate-200 cursor-pointer">
+                          Ghana Withholding Tax (WHT) Automation (Act 896)
+                        </label>
+                      </div>
+                      <span className="text-[10px] text-emerald-400 font-mono">
+                        {apWhtApplicable ? 'Active (Auto-calculated on bills)' : 'Disabled'}
+                      </span>
+                    </div>
+
+                    {apWhtApplicable && (
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-1">
+                        <div className="p-2 bg-slate-950/80 rounded-lg border border-slate-800">
+                          <span className="text-[10px] text-slate-400 block">Supply of Goods (%)</span>
+                          <input
+                            type="number"
+                            min="0"
+                            max="30"
+                            step="0.5"
+                            value={apWhtGoodsRate}
+                            onChange={(e) => setApWhtGoodsRate(parseFloat(e.target.value) || 0)}
+                            className="w-full bg-transparent text-xs text-white font-mono mt-0.5 focus:outline-none"
+                          />
+                          <span className="text-[9px] text-slate-500 block mt-0.5">GRA Standard: 3.0%</span>
+                        </div>
+                        <div className="p-2 bg-slate-950/80 rounded-lg border border-slate-800">
+                          <span className="text-[10px] text-slate-400 block">Supply of Services (%)</span>
+                          <input
+                            type="number"
+                            min="0"
+                            max="30"
+                            step="0.5"
+                            value={apWhtServicesRate}
+                            onChange={(e) => setApWhtServicesRate(parseFloat(e.target.value) || 0)}
+                            className="w-full bg-transparent text-xs text-white font-mono mt-0.5 focus:outline-none"
+                          />
+                          <span className="text-[9px] text-slate-500 block mt-0.5">GRA Standard: 5.0%</span>
+                        </div>
+                        <div className="p-2 bg-slate-950/80 rounded-lg border border-slate-800 col-span-2 sm:col-span-1">
+                          <span className="text-[10px] text-slate-400 block">PO Matching Strictness</span>
+                          <select
+                            value={apPoMatchingStrictness}
+                            onChange={(e) => setApPoMatchingStrictness(e.target.value as any)}
+                            className="w-full bg-transparent text-xs text-white font-medium mt-0.5 focus:outline-none"
+                          >
+                            <option value="EXACT_MATCH" className="bg-slate-900">Exact Match</option>
+                            <option value="TOLERANCE_2_PERCENT" className="bg-slate-900">&plusmn; 2% Tolerance</option>
+                            <option value="NONE" className="bg-slate-900">No PO Check</option>
+                          </select>
+                          <span className="text-[9px] text-slate-500 block mt-0.5">3-Way PO Variance</span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Vendor Master 1-Click Sync & CSV Management */}
+                  <div className="pt-3 border-t border-emerald-900/40 space-y-2.5">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div>
+                        <span className="text-xs font-semibold text-white flex items-center gap-1.5">
+                          <Building2 className="w-3.5 h-3.5 text-sky-400" />
+                          <span>Approved Vendor Master Bank Registry</span>
+                        </span>
+                        <span className="text-[10px] text-slate-400 block mt-0.5">
+                          Sync vendors directly from your cloud ERP. Inbound bills will be validated against this registry.
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={handleSyncVendorsFromErp}
+                          disabled={isSyncingVendors}
+                          className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-[11px] font-semibold transition cursor-pointer flex items-center gap-1 shadow-xs disabled:opacity-50"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${isSyncingVendors ? 'animate-spin' : ''}`} />
+                          <span>{isSyncingVendors ? 'Syncing...' : 'Sync from ERP'}</span>
+                        </button>
+
+                        <a
+                          href={`/api/v1/clients/${clientId}/vendors/template-csv`}
+                          download="vendor_master_template.csv"
+                          className="px-2 py-1 bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700 rounded-lg text-[11px] font-medium transition cursor-pointer flex items-center gap-1"
+                        >
+                          <Download className="w-3 h-3 text-slate-400" />
+                          <span>Template</span>
+                        </a>
+
+                        <button
+                          type="button"
+                          onClick={() => vendorCsvInputRef.current?.click()}
+                          disabled={isImportingVendors}
+                          className="px-2 py-1 bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700 rounded-lg text-[11px] font-medium transition cursor-pointer flex items-center gap-1 disabled:opacity-50"
+                        >
+                          <Upload className="w-3 h-3 text-slate-400" />
+                          <span>{isImportingVendors ? '...' : 'Import CSV'}</span>
+                        </button>
+                        <input
+                          type="file"
+                          ref={vendorCsvInputRef}
+                          accept=".csv"
+                          onChange={handleImportVendorsCsv}
+                          className="hidden"
+                        />
+                      </div>
+                    </div>
+
+                    {syncedVendorCount !== null && (
+                      <div className="flex items-center gap-2 text-[11px] font-mono">
+                        <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-300">
+                          {syncedVendorCount} Vendors in Master
+                        </span>
+                        {pendingBankCount !== null && pendingBankCount > 0 ? (
+                          <span className="px-2 py-0.5 rounded bg-amber-950/80 border border-amber-500/40 text-amber-300">
+                            {pendingBankCount} Need Bank Details
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded bg-emerald-950/80 border border-emerald-500/40 text-emerald-300">
+                            All Bank Details Verified
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {vendorSyncMessage && (
+                      <div className="p-2 bg-slate-950 rounded border border-emerald-500/30 text-[11px] text-emerald-300 flex items-center gap-1.5">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                        <span>{vendorSyncMessage}</span>
+                      </div>
+                    )}
+
+                    {/* Assistive Copilot Disclaimer */}
+                    <div className="pt-2 border-t border-slate-800">
+                      <label className="flex items-start gap-2 text-[11px] text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={copilotDisclaimerAccepted}
+                          onChange={(e) => setCopilotDisclaimerAccepted(e.target.checked)}
+                          className="rounded border-slate-700 bg-slate-900 text-emerald-600 focus:ring-emerald-500 mt-0.5 cursor-pointer"
+                        />
+                        <span className="leading-relaxed">
+                          I acknowledge that F-AP Agent is an assistive accounting copilot and final payment disbursement release rests with our authorized bank signatories.
+                        </span>
+                      </label>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {/* Stream-Level Invoicing Date & Payment Terms Override */}
               {section === 'AR' && (
                 <div className="bg-slate-950/80 border border-slate-800 rounded-xl p-4 space-y-3.5 mt-2">
@@ -1795,12 +2138,23 @@ export const PipelineSetupWizardModal: React.FC<PipelineSetupWizardModalProps> =
                     ...(section === 'BANK'
                       ? [{ id: 'bank_feed', label: 'Accounting Bank Feed', icon: Landmark, desc: 'Zoho / QBO / Xero sync' }]
                       : []),
-                    { id: 'google_drive', label: 'Google Drive', icon: Folder, desc: 'Shared folder' },
-                    { id: 'onedrive', label: 'OneDrive / SharePoint', icon: Cloud, desc: 'Microsoft 365 drive' },
-                    { id: 'email', label: 'Inbound Email Alias', icon: Mail, desc: 'Forwarding mailbox' },
-                    { id: 'webhook', label: 'Inbound Webhook', icon: Zap, desc: 'ERP / POS push' },
-                    { id: 'whatsapp', label: 'WhatsApp Bot', icon: MessageSquare, desc: 'In Progress' },
-                    { id: 'manual', label: 'Manual Upload', icon: FileText, desc: 'Staging dropzone' },
+                    ...(section === 'AP'
+                      ? [
+                          { id: 'email', label: 'Inbound Email Forwarding', icon: Mail, desc: 'Dedicated agent mailbox' },
+                          { id: 'whatsapp', label: 'WhatsApp Bot', icon: MessageSquare, desc: 'Live Omnichannel' },
+                          { id: 'google_drive', label: 'Google Drive', icon: Folder, desc: 'Optional batch folder' },
+                          { id: 'onedrive', label: 'OneDrive / SharePoint', icon: Cloud, desc: 'Microsoft 365 drive' },
+                          { id: 'webhook', label: 'Inbound Webhook', icon: Zap, desc: 'ERP / POS push' },
+                          { id: 'manual', label: 'Manual Upload', icon: FileText, desc: 'Staging dropzone' },
+                        ]
+                      : [
+                          { id: 'google_drive', label: 'Google Drive', icon: Folder, desc: 'Shared folder' },
+                          { id: 'onedrive', label: 'OneDrive / SharePoint', icon: Cloud, desc: 'Microsoft 365 drive' },
+                          { id: 'email', label: 'Inbound Email Alias', icon: Mail, desc: 'Forwarding mailbox' },
+                          { id: 'webhook', label: 'Inbound Webhook', icon: Zap, desc: 'ERP / POS push' },
+                          { id: 'whatsapp', label: 'WhatsApp Bot', icon: MessageSquare, desc: 'Live Omnichannel' },
+                          { id: 'manual', label: 'Manual Upload', icon: FileText, desc: 'Staging dropzone' },
+                        ]),
                   ].map((type) => {
                     const IconComp = type.icon;
                     const isSel = sourceType === type.id;
@@ -2156,32 +2510,93 @@ export const PipelineSetupWizardModal: React.FC<PipelineSetupWizardModalProps> =
                 </div>
               )}
 
+              {section === 'AP' && (sourceType === 'google_drive' || sourceType === 'onedrive') && (
+                <div className="bg-sky-950/30 border border-sky-500/30 rounded-xl p-3 text-xs text-slate-300 flex items-start gap-2.5">
+                  <Info className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
+                  <div>
+                    <span className="font-semibold text-white block">Omnichannel Batch Folder Notice:</span>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      Cloud storage monitoring is an optional batch channel for scanning shared supplier folders. The agent's dedicated virtual email (<code className="text-sky-300 font-mono">{agentEmail || `${(clientId || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'client'}.f-ap@agents.service4gh.com`}</code>) and WhatsApp bot remain active simultaneously.
+                    </p>
+                  </div>
+                </div>
+              )}
+
               {sourceType === 'email' && (
                 <div className="space-y-3 pt-2 border-t border-slate-800">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-300 mb-1">
-                      Monitored Inbox Folder Name
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="INBOX or INBOX/VendorBills"
-                      value={sourceIdentifier}
-                      onChange={(e) => setSourceIdentifier(e.target.value)}
-                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white font-mono placeholder-slate-600 focus:outline-none focus:border-sky-500"
-                    />
+                  <div className="bg-gradient-to-r from-sky-950/40 to-indigo-950/40 border border-sky-500/40 rounded-xl p-3.5 space-y-2 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-white flex items-center gap-1.5">
+                        <Mail className="w-4 h-4 text-sky-400" />
+                        <span>Dedicated Agent Virtual Inbound Mailbox</span>
+                      </span>
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-bold">
+                        Active &amp; Monitored 24/7
+                      </span>
+                    </div>
+                    <p className="text-slate-300 text-[11px] leading-relaxed">
+                      Vendors, suppliers, and internal staff can forward invoices directly to this dedicated mailbox. Inbound attachments (PDF and image) are instantly parsed by Gemini OCR and checked against your anti-fraud vendor master.
+                    </p>
+                    <div className="p-2.5 bg-slate-950 border border-slate-700/80 rounded-lg font-mono text-xs text-sky-300 break-all flex items-center justify-between shadow-inner">
+                      <span className="font-bold">
+                        {agentEmail || `${(clientId || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'client'}.f-ap@agents.service4gh.com`}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => copyToClipboard(agentEmail || `${(clientId || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'client'}.f-ap@agents.service4gh.com`, 'agent_email')}
+                        className="flex items-center gap-1 bg-sky-900/60 hover:bg-sky-800 text-sky-200 text-[11px] font-semibold px-2.5 py-1 rounded cursor-pointer ml-2 border border-sky-600/40 shrink-0"
+                      >
+                        <Copy className="w-3 h-3" />
+                        <span>{copiedKey === 'agent_email' ? 'Copied!' : 'Copy Address'}</span>
+                      </button>
+                    </div>
                   </div>
 
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-300 mb-1">
-                      Allowed Sender Whitelist (Comma-separated)
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="e.g. billing@supplier.com, frontdesk@hotel.com"
-                      value={allowedSenders}
-                      onChange={(e) => setAllowedSenders(e.target.value)}
-                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white font-mono"
-                    />
+                  {/* Embedded Accountant Quick Start Guide Card */}
+                  <div className="bg-slate-950/80 border border-slate-800 rounded-xl p-3.5 space-y-2 text-xs">
+                    <div className="flex items-center gap-1.5 text-emerald-400 font-semibold text-[11px]">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Accountant Quick Start &amp; Inbound Forwarding Guide</span>
+                    </div>
+                    <div className="space-y-1.5 text-[11px] text-slate-300 leading-relaxed">
+                      <p>
+                        <strong>1. Direct Inbound:</strong> Give vendors your dedicated inbound address (above). PDF bills are parsed into draft bills within seconds.
+                      </p>
+                      <p>
+                        <strong>2. Manual Forwarding:</strong> Forward any bill email from your personal or accounts inbox. F-AP automatically unpacks original attachments and vendor headers.
+                      </p>
+                      <p>
+                        <strong>3. Automated Outlook / Gmail Rule (Optional):</strong> Set up an auto-forwarding rule for emails containing &quot;Invoice&quot; or from key supplier domains to route them directly.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-300 mb-1">
+                        Monitored Inbox Folder (Optional)
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="INBOX or INBOX/VendorBills"
+                        value={sourceIdentifier}
+                        onChange={(e) => setSourceIdentifier(e.target.value)}
+                        className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white font-mono placeholder-slate-600 focus:outline-none focus:border-sky-500"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-300 mb-1">
+                        Allowed Sender Whitelist (Optional)
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="e.g. * (all suppliers) or @supplier.com"
+                        value={allowedSenders}
+                        onChange={(e) => setAllowedSenders(e.target.value)}
+                        className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white font-mono placeholder-slate-600 focus:outline-none focus:border-sky-500"
+                      />
+                    </div>
                   </div>
                 </div>
               )}
@@ -2206,23 +2621,51 @@ export const PipelineSetupWizardModal: React.FC<PipelineSetupWizardModalProps> =
 
               {sourceType === 'whatsapp' && (
                 <div className="space-y-3 pt-2 border-t border-slate-800">
-                  <div className="bg-emerald-950/30 border border-emerald-500/40 rounded-xl p-3.5 space-y-2 text-xs text-slate-300">
-                    <span className="font-bold text-white flex items-center gap-1.5">
-                      <span>📱 WhatsApp Ingestion Bot</span>
-                      <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                        In Progress
+                  <div className="bg-emerald-950/30 border border-emerald-500/40 rounded-xl p-3.5 space-y-2.5 text-xs text-slate-300">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-white flex items-center gap-1.5">
+                        <MessageSquare className="w-4 h-4 text-emerald-400" />
+                        <span>WhatsApp Omnichannel Ingestion Bot</span>
                       </span>
-                    </span>
-                    <p className="text-slate-400">
-                      Drivers and staff can snap photos of delivery slips or MoMo confirmation SMS and send them directly to this stream's WhatsApp bot.
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-bold">
+                        Live Omnichannel
+                      </span>
+                    </div>
+                    <p className="text-slate-300 text-[11px] leading-relaxed">
+                      Suppliers, site managers, and delivery drivers can send photos of bills, paper receipts, or MoMo payment SMS directly to this agent's WhatsApp line. The agent immediately extracts amounts, cross-checks against the vendor master, and stages the bill.
                     </p>
-                    <input
-                      type="text"
-                      placeholder="e.g. Dedicated WhatsApp Number: +233 55 123 4567"
-                      value={sourceIdentifier}
-                      onChange={(e) => setSourceIdentifier(e.target.value)}
-                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-white font-mono"
-                    />
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                      <div className="p-2.5 bg-slate-950 border border-slate-800 rounded-lg space-y-1">
+                        <span className="text-[10px] text-slate-400 block font-semibold">Dedicated WhatsApp Number:</span>
+                        <div className="flex items-center justify-between">
+                          <span className="font-mono text-xs font-bold text-emerald-300">+233 24 000 0000</span>
+                          <button
+                            type="button"
+                            onClick={() => copyToClipboard('+233240000000', 'wa_num')}
+                            className="text-[10px] text-emerald-400 hover:underline cursor-pointer"
+                          >
+                            {copiedKey === 'wa_num' ? 'Copied' : 'Copy'}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="p-2.5 bg-slate-950 border border-slate-800 rounded-lg space-y-1">
+                        <span className="text-[10px] text-slate-400 block font-semibold">Tenant Routing Tag:</span>
+                        <div className="flex items-center justify-between">
+                          <span className="font-mono text-xs font-bold text-white">
+                            {whatsappRoutingTag || `#AP-${(clientId || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'CLIENT'}`}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => copyToClipboard(whatsappRoutingTag || `#AP-${(clientId || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'CLIENT'}`, 'wa_tag')}
+                            className="text-[10px] text-sky-400 hover:underline cursor-pointer"
+                          >
+                            {copiedKey === 'wa_tag' ? 'Copied' : 'Copy'}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
                   </div>
                 </div>
               )}
@@ -2541,6 +2984,114 @@ export const PipelineSetupWizardModal: React.FC<PipelineSetupWizardModalProps> =
                       <pre className="bg-slate-900 border border-slate-800 rounded-lg p-2.5 text-[10px] text-emerald-300 font-mono max-h-48 overflow-y-auto overflow-x-auto whitespace-pre-wrap">
                         {JSON.stringify(simulationResult.transposed_payload, null, 2)}
                       </pre>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Accounts Payable Anti-Fraud & WHT Transposition Engine Preview */}
+              {section === 'AP' && (
+                <div className="bg-slate-950 border border-emerald-900/50 rounded-xl p-4 space-y-3.5 shadow-sm animate-in fade-in">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-3">
+                    <div className="flex items-start gap-2.5">
+                      <div className="w-8 h-8 rounded-lg bg-emerald-500/20 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0 mt-0.5">
+                        <ShieldCheck className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-xs font-bold text-white">AP Bill Anti-Fraud &amp; Statutory Tax Pipeline Engine</span>
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-950 border border-emerald-500/30 text-emerald-300">
+                            Verified Engine Ready
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
+                          Demonstrates how inbound bills forwarded via Email or WhatsApp are parsed, verified against master bank profiles, and calculated for Ghana GRA Withholding Tax before drafting in your accounting ERP.
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 3 Step Verification Cards */}
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    {/* 1. Master Vendor Bank Shield */}
+                    <div className="p-3 rounded-xl bg-slate-900/80 border border-slate-800 space-y-2 text-xs">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-white flex items-center gap-1.5 text-[11px]">
+                          <Building2 className="w-3.5 h-3.5 text-sky-400" />
+                          <span>1. Bank Anti-Fraud Check</span>
+                        </span>
+                        <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-emerald-950 text-emerald-300 border border-emerald-600/40">
+                          {apBankFraudStrictness === 'STRICT_BLOCK' ? 'Strict Block' : apBankFraudStrictness === 'FLAG_ANOMALY' ? 'Flag Anomaly' : 'Disabled'}
+                        </span>
+                      </div>
+                      <div className="space-y-1 text-[11px] text-slate-300">
+                        <div className="flex justify-between">
+                          <span className="text-slate-400">Master Record:</span>
+                          <span className="font-mono text-emerald-400 font-semibold">Verified Match</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-slate-400">Unregistered Policy:</span>
+                          <span className="text-slate-300">{apUnregisteredVendorPolicy.replace(/_/g, ' ')}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-slate-400">Auto-Approve Cap:</span>
+                          <span className="font-mono text-white">GHS {apAutoApproveMaxAmount.toLocaleString()}</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* 2. Ghana GRA Statutory WHT */}
+                    <div className="p-3 rounded-xl bg-slate-900/80 border border-slate-800 space-y-2 text-xs">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-white flex items-center gap-1.5 text-[11px]">
+                          <DollarSign className="w-3.5 h-3.5 text-emerald-400" />
+                          <span>2. Statutory Taxes &amp; WHT</span>
+                        </span>
+                        <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-sky-950 text-sky-300 border border-sky-600/40">
+                          {apWhtApplicable ? 'Act 896 Active' : 'WHT Disabled'}
+                        </span>
+                      </div>
+                      <div className="space-y-1 text-[11px] text-slate-300">
+                        <div className="flex justify-between">
+                          <span className="text-slate-400">Goods Rate:</span>
+                          <span className="font-mono text-white">{apWhtGoodsRate}%</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-slate-400">Services Rate:</span>
+                          <span className="font-mono text-white">{apWhtServicesRate}%</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-slate-400">Standard Levies:</span>
+                          <span className="text-slate-300">NHIL (2.5%) + GETFund (2.5%)</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* 3. Duplication & PO Guard */}
+                    <div className="p-3 rounded-xl bg-slate-900/80 border border-slate-800 space-y-2 text-xs">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-white flex items-center gap-1.5 text-[11px]">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-indigo-400" />
+                          <span>3. Duplication &amp; PO Guard</span>
+                        </span>
+                        <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-indigo-950 text-indigo-300 border border-indigo-600/40">
+                          {apDuplicateWindowDays === 0 ? 'No Lookback' : `${apDuplicateWindowDays}d Lookback`}
+                        </span>
+                      </div>
+                      <div className="space-y-1 text-[11px] text-slate-300">
+                        <div className="flex justify-between">
+                          <span className="text-slate-400">File SHA-256 Check:</span>
+                          <span className="font-mono text-emerald-400 font-semibold">Active</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-slate-400">Invoice No. Lookback:</span>
+                          <span className="font-mono text-white">{apDuplicateWindowDays === 0 ? 'Disabled' : `${apDuplicateWindowDays} Days`}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-slate-400">PO Matching:</span>
+                          <span className="text-slate-300">{apPoMatchingStrictness.replace(/_/g, ' ')}</span>
+                        </div>
+                      </div>
                     </div>
                   </div>
                 </div>

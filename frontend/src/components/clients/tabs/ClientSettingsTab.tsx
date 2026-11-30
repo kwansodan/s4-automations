@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useClient } from '../../../context/ClientContext';
 import { useAutomation } from '../../../context/AutomationContext';
 import {
@@ -21,6 +21,10 @@ import {
   type CustomerMappingEntry,
   type AccountingOAuthStatusResponse,
   type ZohoOrganizationOption,
+  fetchClientVendors,
+  syncClientVendorsFromErp,
+  upsertClientVendor,
+  importClientVendorsCsv,
 } from '../../../lib/api';
 import { ACCOUNTING_PLATFORMS } from '../../../types/client';
 import {
@@ -46,6 +50,12 @@ import {
   Building2,
   Calendar,
   Clock,
+  Download,
+  Upload,
+  Search,
+  Edit3,
+  X,
+  Check,
 } from 'lucide-react';
 
 export const ClientSettingsTab: React.FC = () => {
@@ -69,6 +79,81 @@ export const ClientSettingsTab: React.FC = () => {
   const [detectedRedirectUri, setDetectedRedirectUri] = useState<string>('https://autapi.service4gh.com/api/v1/oauth/zoho/callback');
   const [copiedRedirectUri, setCopiedRedirectUri] = useState(false);
   const [appClientId, setAppClientId] = useState<string>('');
+
+  // Approved Vendor Master & Anti-Fraud State
+  const [vendorsList, setVendorsList] = useState<any[]>([]);
+  const [vendorSearch, setVendorSearch] = useState('');
+  const [isSyncingVendors, setIsSyncingVendors] = useState(false);
+  const [isImportingVendors, setIsImportingVendors] = useState(false);
+  const [vendorMessage, setVendorMessage] = useState<string | null>(null);
+  const [editingVendor, setEditingVendor] = useState<any | null>(null);
+  const vendorCsvFileRef = useRef<HTMLInputElement>(null);
+
+  const loadVendors = useCallback(async () => {
+    if (!currentClient?.id) return;
+    try {
+      const res = await fetchClientVendors(currentClient.id);
+      setVendorsList(res.vendors || []);
+    } catch (e) {
+      console.warn('Could not load vendors:', e);
+    }
+  }, [currentClient?.id]);
+
+  useEffect(() => {
+    loadVendors();
+  }, [loadVendors]);
+
+  const handleSyncVendors = async () => {
+    if (!currentClient?.id) return;
+    setIsSyncingVendors(true);
+    setVendorMessage(null);
+    try {
+      const res = await syncClientVendorsFromErp(currentClient.id);
+      await loadVendors();
+      setVendorMessage(res.message || `Synced ${res.synced_count} vendors successfully.`);
+    } catch (err: any) {
+      setVendorMessage(`Sync error: ${err.message || 'ERP connection error'}`);
+    } finally {
+      setIsSyncingVendors(false);
+    }
+  };
+
+  const handleImportVendorsCsv = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !currentClient?.id) return;
+    setIsImportingVendors(true);
+    setVendorMessage(null);
+    try {
+      const text = await file.text();
+      const res = await importClientVendorsCsv(currentClient.id, text);
+      await loadVendors();
+      setVendorMessage(`Imported ${res.imported_count} vendors from CSV.`);
+    } catch (err: any) {
+      setVendorMessage(`CSV import failed: ${err.message}`);
+    } finally {
+      setIsImportingVendors(false);
+      if (vendorCsvFileRef.current) vendorCsvFileRef.current.value = '';
+    }
+  };
+
+  const handleSaveVendorBank = async () => {
+    if (!editingVendor || !currentClient?.id) return;
+    try {
+      await upsertClientVendor(currentClient.id, {
+        vendor_name: editingVendor.vendor_name,
+        tin: editingVendor.tin,
+        bank_name: editingVendor.bank_name,
+        bank_account_number: editingVendor.bank_account_number,
+        bank_branch: editingVendor.bank_branch,
+        momo_number: editingVendor.momo_number,
+      });
+      await loadVendors();
+      setEditingVendor(null);
+      setVendorMessage(`Updated bank details for ${editingVendor.vendor_name}`);
+    } catch (err: any) {
+      alert(`Could not save vendor: ${err.message}`);
+    }
+  };
 
   const [clientConfig, setClientConfig] = useState({
     name: '',
@@ -1394,6 +1479,289 @@ export const ClientSettingsTab: React.FC = () => {
             </table>
           )}
         </div>
+      </div>
+
+      {/* Approved Vendor Master & Anti-Fraud Registry (AP Anti-Fraud Shield) */}
+      <div className="glass-panel rounded-2xl p-6 shadow-xl border border-slate-800 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <div className="w-8 h-8 rounded-lg bg-emerald-500/20 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0 mt-0.5">
+              <ShieldCheck className="w-4 h-4" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="text-base font-bold text-white tracking-tight">
+                  Approved Vendor Master &amp; Anti-Fraud Registry
+                </h3>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-950 border border-emerald-500/30 text-emerald-300">
+                  AP Shield Active
+                </span>
+              </div>
+              <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
+                Pulls verified vendors directly from your cloud accounting software. Keep bank account and MoMo details updated to protect your company from Business Email Compromise (BEC) payment diversion fraud.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 self-start sm:self-auto shrink-0 flex-wrap">
+            <button
+              onClick={handleSyncVendors}
+              disabled={isSyncingVendors}
+              className="px-3 py-1.5 bg-[#0284C7] hover:bg-[#0EA5E9] text-white rounded-xl text-xs font-semibold shadow-xs transition cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isSyncingVendors ? 'animate-spin' : ''}`} />
+              <span>{isSyncingVendors ? 'Syncing...' : 'Sync from Cloud ERP'}</span>
+            </button>
+
+            <a
+              href={`/api/v1/clients/${currentClient.id}/vendors/template-csv`}
+              download="vendor_master_template.csv"
+              className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-medium transition cursor-pointer flex items-center gap-1.5"
+            >
+              <Download className="w-3.5 h-3.5 text-slate-400" />
+              <span>CSV Template</span>
+            </a>
+
+            <button
+              onClick={() => vendorCsvFileRef.current?.click()}
+              disabled={isImportingVendors}
+              className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-medium transition cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+            >
+              <Upload className="w-3.5 h-3.5 text-slate-400" />
+              <span>{isImportingVendors ? 'Importing...' : 'Import CSV'}</span>
+            </button>
+            <input
+              type="file"
+              ref={vendorCsvFileRef}
+              accept=".csv"
+              onChange={handleImportVendorsCsv}
+              className="hidden"
+            />
+          </div>
+        </div>
+
+        {vendorMessage && (
+          <div className="p-3 rounded-xl bg-slate-900 border border-emerald-500/30 text-xs text-emerald-300 flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>{vendorMessage}</span>
+          </div>
+        )}
+
+        {/* Search & Filter */}
+        <div className="flex items-center gap-3">
+          <div className="relative flex-1">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              placeholder="Search vendors by name, TIN, or bank account..."
+              value={vendorSearch}
+              onChange={(e) => setVendorSearch(e.target.value)}
+              className="w-full bg-slate-900 border border-slate-800 rounded-xl pl-9 pr-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500"
+            />
+          </div>
+          <div className="text-[11px] text-slate-400 font-mono">
+            {vendorsList.length} Vendor(s) | {vendorsList.filter((v: any) => v.bank_details_pending).length} Pending Bank Details
+          </div>
+        </div>
+
+        {/* Vendors Table */}
+        <div className="overflow-x-auto max-h-96 rounded-xl border border-slate-800">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-slate-900/80 text-slate-400 font-medium sticky top-0 border-b border-slate-800">
+              <tr>
+                <th className="px-4 py-2.5">Vendor Name</th>
+                <th className="px-3 py-2.5">Tax TIN</th>
+                <th className="px-3 py-2.5">Bank Name &amp; Account</th>
+                <th className="px-3 py-2.5">MoMo Number</th>
+                <th className="px-3 py-2.5">Anti-Fraud Status</th>
+                <th className="px-3 py-2.5 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800/60 bg-slate-950/40 text-slate-200">
+              {vendorsList.filter((v: any) => {
+                const q = vendorSearch.toLowerCase();
+                return (
+                  !q ||
+                  (v.vendor_name || '').toLowerCase().includes(q) ||
+                  (v.tin || '').toLowerCase().includes(q) ||
+                  (v.bank_account_number || '').toLowerCase().includes(q)
+                );
+              }).map((vendor: any) => (
+                <tr key={vendor.id || vendor.vendor_name} className="hover:bg-slate-900/50 transition">
+                  <td className="px-4 py-2.5 font-medium text-white flex items-center gap-2">
+                    <Building2 className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                    <span>{vendor.vendor_name}</span>
+                  </td>
+                  <td className="px-3 py-2.5 font-mono text-[11px] text-slate-400">
+                    {vendor.tin || 'Not Registered'}
+                  </td>
+                  <td className="px-3 py-2.5 font-mono text-[11px]">
+                    {vendor.bank_account_number ? (
+                      <span className="text-emerald-300">
+                        {vendor.bank_name ? `${vendor.bank_name}: ` : ''}
+                        {vendor.bank_account_number}
+                      </span>
+                    ) : (
+                      <span className="text-amber-400 italic">No account recorded</span>
+                    )}
+                  </td>
+                  <td className="px-3 py-2.5 font-mono text-[11px] text-slate-300">
+                    {vendor.momo_number || '-'}
+                  </td>
+                  <td className="px-3 py-2.5">
+                    {vendor.bank_details_pending ? (
+                      <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-950/70 border border-amber-500/40 text-amber-300">
+                        Bank Details Pending
+                      </span>
+                    ) : (
+                      <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-950/70 border border-emerald-500/40 text-emerald-300">
+                        Verified Match
+                      </span>
+                    )}
+                  </td>
+                  <td className="px-3 py-2.5 text-right">
+                    <button
+                      onClick={() => setEditingVendor(vendor)}
+                      className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 text-[11px] font-medium transition cursor-pointer flex items-center gap-1 ml-auto"
+                    >
+                      <Edit3 className="w-3 h-3" />
+                      <span>Edit Bank</span>
+                    </button>
+                  </td>
+                </tr>
+              ))}
+              {vendorsList.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="text-center py-8 text-slate-500 text-xs">
+                    No vendors found. Click &quot;Sync from Cloud ERP&quot; above to pull your active suppliers automatically.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Modal: Edit Vendor Bank Details */}
+        {editingVendor && (
+          <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl">
+              <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+                <div className="flex items-center gap-2">
+                  <Building2 className="w-4 h-4 text-emerald-400" />
+                  <h4 className="text-sm font-bold text-white">Edit Verified Bank Details</h4>
+                </div>
+                <button
+                  onClick={() => setEditingVendor(null)}
+                  className="text-slate-400 hover:text-white p-1 rounded-lg"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="space-y-3 text-xs">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-400 mb-1">
+                    Vendor Display Name
+                  </label>
+                  <input
+                    type="text"
+                    disabled
+                    value={editingVendor.vendor_name || ''}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-slate-400 font-medium"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-300 mb-1">
+                      Bank Name
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g. Ecobank Ghana"
+                      value={editingVendor.bank_name || ''}
+                      onChange={(e) => setEditingVendor({ ...editingVendor, bank_name: e.target.value })}
+                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-white focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-300 mb-1">
+                      Bank Branch
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g. Ring Road Branch"
+                      value={editingVendor.bank_branch || ''}
+                      onChange={(e) => setEditingVendor({ ...editingVendor, bank_branch: e.target.value })}
+                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-white focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-300 mb-1">
+                    Bank Account Number *
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. 1441001234567"
+                    value={editingVendor.bank_account_number || ''}
+                    onChange={(e) => setEditingVendor({ ...editingVendor, bank_account_number: e.target.value })}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-white font-mono focus:outline-none focus:border-emerald-500"
+                  />
+                  <span className="text-[10px] text-slate-500 mt-0.5 block">
+                    Inbound bills forwarding to F-AP with differing bank accounts will be strictly blocked.
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-300 mb-1">
+                      MoMo Number (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g. 0244123456"
+                      value={editingVendor.momo_number || ''}
+                      onChange={(e) => setEditingVendor({ ...editingVendor, momo_number: e.target.value })}
+                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-white font-mono focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-300 mb-1">
+                      Tax TIN
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g. C0001234567"
+                      value={editingVendor.tin || ''}
+                      onChange={(e) => setEditingVendor({ ...editingVendor, tin: e.target.value })}
+                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-white font-mono focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setEditingVendor(null)}
+                  className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-semibold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveVendorBank}
+                  className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-semibold shadow-xs cursor-pointer flex items-center gap-1.5"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>Save Verified Details</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Stakeholders & Notification Routing */}
