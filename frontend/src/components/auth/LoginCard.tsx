@@ -11,13 +11,12 @@ export const LoginCard: React.FC<LoginCardProps> = ({ onBackToLanding }) => {
 
   const [authMode, setAuthMode] = useState<'password' | 'otp'>('password');
   const [step, setStep] = useState<'request' | 'verify'>('request');
-  const [email, setEmail] = useState('cdanso@service4gh.com');
-  const [password, setPassword] = useState('cairo1000');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [otp, setOtp] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
-  const [devHint, setDevHint] = useState<string | null>(null);
 
   const [countdown, setCountdown] = useState(600); // 10 mins
   const otpInputRef = useRef<HTMLInputElement>(null);
@@ -74,12 +73,6 @@ export const LoginCard: React.FC<LoginCardProps> = ({ onBackToLanding }) => {
         setStep('verify');
         setSuccessMessage(res.message || `Verification code sent to ${email}`);
         setCountdown(600);
-        if (res.dev_hint) {
-          const match = res.dev_hint.match(/\d{6}/);
-          setDevHint(match ? match[0] : null);
-        } else {
-          setDevHint(null);
-        }
       } else {
         setErrorMessage(res.message || 'Failed to send code.');
       }
@@ -112,9 +105,9 @@ export const LoginCard: React.FC<LoginCardProps> = ({ onBackToLanding }) => {
   };
 
   const handleOtpChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const val = e.target.value.replace(/[^a-zA-Z0-9]/g, '').slice(0, 10);
+    const val = e.target.value.replace(/\D/g, '').slice(0, 6);
     setOtp(val);
-    if (val.length === 6 || val === 'cairo1000') {
+    if (val.length === 6) {
       verifyOtp(email.trim(), val).catch((err) => {
         setErrorMessage(err.message || 'Invalid code.');
       });
@@ -216,7 +209,7 @@ export const LoginCard: React.FC<LoginCardProps> = ({ onBackToLanding }) => {
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="cdanso@service4gh.com"
+                  placeholder="admin@yourdomain.com"
                   required
                   disabled={isLoading}
                   className="w-full bg-white border border-[#E2E8F0] rounded-xl pl-9 pr-3 py-2.5 text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:border-[#0284C7] transition-all disabled:opacity-50 shadow-xs"
@@ -234,26 +227,12 @@ export const LoginCard: React.FC<LoginCardProps> = ({ onBackToLanding }) => {
                   type="password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="cairo1000"
+                  placeholder="••••••••••••"
                   required
                   disabled={isLoading}
                   className="w-full bg-white border border-[#E2E8F0] rounded-xl pl-9 pr-3 py-2.5 text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:border-[#0284C7] transition-all disabled:opacity-50 shadow-xs font-mono"
                 />
               </div>
-            </div>
-
-            {/* Quick Fill Button for Platform Super-Admin */}
-            <div className="pt-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setEmail('cdanso@service4gh.com');
-                  setPassword('cairo1000');
-                }}
-                className="w-full text-center text-xs text-[#0284C7] hover:text-[#0369A1] font-medium bg-[#F0F9FF] border border-[#BAE6FD] hover:bg-[#E0F2FE] py-1.5 px-3 rounded-lg transition cursor-pointer"
-              >
-                ⚡ Fill Platform Super-Admin Credentials
-              </button>
             </div>
 
             <button
@@ -269,7 +248,7 @@ export const LoginCard: React.FC<LoginCardProps> = ({ onBackToLanding }) => {
               ) : (
                 <>
                   <KeyRound className="w-4 h-4" />
-                  <span>Sign In as Platform Super-Admin</span>
+                  <span>Sign In</span>
                 </>
               )}
             </button>
@@ -291,7 +270,7 @@ export const LoginCard: React.FC<LoginCardProps> = ({ onBackToLanding }) => {
                       type="email"
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
-                      placeholder="cdanso@service4gh.com"
+                      placeholder="you@yourfirm.com"
                       required
                       disabled={isLoading}
                       className="w-full bg-white border border-[#E2E8F0] rounded-xl pl-9 pr-3 py-2.5 text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:border-[#0284C7] transition-all disabled:opacity-50 shadow-xs"
@@ -330,12 +309,12 @@ export const LoginCard: React.FC<LoginCardProps> = ({ onBackToLanding }) => {
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 text-center mb-2">
-                    Verification Code / Admin Password
+                    6-Digit Verification Code
                   </label>
                   <input
                     ref={otpInputRef}
                     type="text"
-                    maxLength={10}
+                    maxLength={6}
                     value={otp}
                     onChange={handleOtpChange}
                     placeholder="000000"
@@ -343,22 +322,6 @@ export const LoginCard: React.FC<LoginCardProps> = ({ onBackToLanding }) => {
                     disabled={isLoading}
                     className="w-full max-w-[260px] mx-auto block bg-white border border-[#E2E8F0] rounded-xl py-2.5 text-center font-mono text-2xl font-bold tracking-[0.3em] text-slate-900 focus:outline-none focus:border-[#0284C7] transition-all shadow-xs"
                   />
-
-                  {devHint && (
-                    <div className="mt-2 text-center">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setOtp(devHint);
-                          verifyOtp(email.trim(), devHint);
-                        }}
-                        className="inline-flex items-center gap-1 text-xs text-[#0284C7] bg-[#F0F9FF] border border-[#BAE6FD] rounded-lg px-2 py-0.5 hover:bg-[#E0F2FE] transition cursor-pointer"
-                      >
-                        <span>⚡ Auto-fill:</span>
-                        <strong className="font-mono">{devHint}</strong>
-                      </button>
-                    </div>
-                  )}
 
                   <div className="flex justify-between items-center text-xs text-slate-400 mt-3 px-1">
                     <span>

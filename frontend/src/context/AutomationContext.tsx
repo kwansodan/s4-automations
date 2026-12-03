@@ -346,10 +346,7 @@ export const AutomationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             })
           : Promise.resolve({ status: 'ok', config: {} }),
         Promise.resolve({ daily_details: [], monthly_summary: [] }),
-        fetchCatalog().catch((err) => {
-          addLog('error', `Zoho catalog fetch failed: ${err.message}`);
-          return { contacts_count: 0, items_count: 0, contacts: [], items: [] };
-        }),
+        Promise.resolve({ contacts_count: 0, items_count: 0, contacts: [], items: [] }),
         fetchPipelineStatus().catch((err) => {
           addLog('warning', `Pipeline status check failed: ${err.message}`);
           return null;

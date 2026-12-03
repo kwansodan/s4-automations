@@ -132,13 +132,14 @@ def test_tenant_lifecycle_impersonation_and_audit_trail():
     client = TestClient(app)
     sa_headers = _super_admin_headers()
     slug = f"kempinski_partners_{uuid.uuid4().hex[:6]}"
+    firm_name = f"Kempinski Audit & Advisory {slug}"
 
     # 1. Create organization
     create_res = client.post(
         "/api/v1/admin/organizations",
         json={
             "id": slug,
-            "name": "Kempinski Audit & Advisory",
+            "name": firm_name,
             "org_type": "ACCOUNTING_FIRM",
             "plan_tier": "pro",
             "max_clients": 20,
@@ -160,7 +161,7 @@ def test_tenant_lifecycle_impersonation_and_audit_trail():
     # 2. Fetch dossier
     detail_res = client.get(f"/api/v1/admin/organizations/{slug}", headers=sa_headers)
     assert detail_res.status_code == 200
-    assert detail_res.json()["organization"]["name"] == "Kempinski Audit & Advisory"
+    assert detail_res.json()["organization"]["name"] == firm_name
 
     # 3. Update white-label settings
     patch_res = client.patch(

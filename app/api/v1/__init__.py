@@ -18,7 +18,11 @@ from app.api.v1.system import router as system_router
 from app.api.v1.social import router as social_router, public_router as public_social_router
 from app.api.v1.marketing import router as marketing_router, public_router as public_marketing_router
 from app.api.v1.contacts import router as contacts_router
-from app.api.v1.billing import router as billing_router
+from app.api.v1.billing import (
+    router as billing_router,
+    customer_router as customer_billing_router,
+    public_router as public_billing_router,
+)
 from app.api.v1.agents import router as agents_router
 from app.api.v1.gl_closing import router as gl_closing_router
 from app.api.v1.financial_reporting import router as financial_reporting_router
@@ -32,6 +36,7 @@ api_sub_router.include_router(oauth_router)
 api_sub_router.include_router(agents_router)
 api_sub_router.include_router(public_marketing_router)
 api_sub_router.include_router(public_social_router)
+api_sub_router.include_router(public_billing_router)
 
 # 2. Organization / Workspace Admin Routers (Partner, Org Admin, or Platform Super-Admin)
 org_admin_deps = [Depends(require_org_admin), Depends(enforce_tenant_request_scope)]
@@ -45,6 +50,7 @@ api_sub_router.include_router(audit_router, dependencies=org_admin_deps)
 api_sub_router.include_router(contacts_router, dependencies=org_admin_deps)
 api_sub_router.include_router(gl_closing_router, dependencies=org_admin_deps)
 api_sub_router.include_router(financial_reporting_router, dependencies=org_admin_deps)
+api_sub_router.include_router(customer_billing_router, dependencies=org_admin_deps)
 
 # 3. SaaS Platform Super-Admin Routers
 platform_deps = [Depends(require_platform_admin)]

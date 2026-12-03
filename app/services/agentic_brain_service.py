@@ -2854,7 +2854,28 @@ class AgenticBrainService:
             wht_rate_override=policy_wht_rate,
         )
 
-        # 4. ERP Vendor Bill Creation & Document Attachment
+        # 4. Adopt Client Organization Accounting & Invoicing Policies
+        client_custom_cfg = client.custom_config if isinstance(client.custom_config, dict) else {}
+        client_default_gl = (client_custom_cfg.get("default_account") or "").strip()
+        include_line_desc = bool(client_custom_cfg.get("include_line_item_description", False))
+        client_terms_note = (client_custom_cfg.get("custom_terms_note") or "").strip()
+
+        # Derive due date from client payment terms rule if vendor bill omitted due_date
+        effective_due_date = extracted.due_date
+        if not effective_due_date and extracted.bill_date:
+            try:
+                terms_rule = str(client_custom_cfg.get("payment_terms_rule") or "NET_14").strip().upper()
+                term_days_map = {"NET_0": 0, "NET_7": 7, "NET_14": 14, "NET_30": 30, "NET_60": 60}
+                if terms_rule in term_days_map:
+                    days_offset = term_days_map[terms_rule]
+                else:
+                    days_offset = int(client_custom_cfg.get("custom_due_days") or 14)
+                base_dt = datetime.strptime(extracted.bill_date[:10], "%Y-%m-%d")
+                effective_due_date = (base_dt + timedelta(days=days_offset)).strftime("%Y-%m-%d")
+            except Exception:
+                effective_due_date = extracted.due_date
+
+        # 5. ERP Vendor Bill Creation & Document Attachment
         bill_id = ""
         bill_number = extracted.bill_number or f"BILL-{int(time.time())}"
         bill_url = ""
@@ -2865,19 +2886,21 @@ class AgenticBrainService:
             odoo = OdooService()
             line_items = [
                 {
-                    "item_description": it.item_description,
+                    "item_description": it.item_description if include_line_desc else (it.item_description or "Vendor Supplies"),
                     "quantity": it.quantity,
                     "unit_rate": it.unit_rate or it.amount,
+                    **({"account_name": client_default_gl} if client_default_gl else {}),
                 }
                 for it in extracted.items
             ] if extracted.items else [{"item_description": "Vendor Supplies", "quantity": 1, "unit_rate": extracted.total_amount}]
+            combined_notes = " | ".join(filter(None, [extracted.notes, client_terms_note]))
             res = await odoo.create_vendor_bill(
                 vendor_name=extracted.vendor_name,
                 bill_number=bill_number,
                 invoice_date=extracted.bill_date,
                 line_items=line_items,
-                due_date=extracted.due_date,
-                notes=extracted.notes,
+                due_date=effective_due_date,
+                notes=combined_notes,
                 vendor_tin=extracted.vendor_tin,
                 currency_code=extracted.currency,
             )
@@ -2898,6 +2921,8 @@ class AgenticBrainService:
                 "vendor_id": extracted.vendor_name,
                 "bill_number": bill_number,
                 "total_amount": extracted.total_amount,
+                "due_date": effective_due_date,
+                "default_account": client_default_gl or None,
             })
             bill_id = str(res.get("bill_id", ""))
             bill_url = f"https://app.qbo.intuit.com/app/bill?txnId={bill_id}"
@@ -2923,17 +2948,33 @@ class AgenticBrainService:
                 vendor_id = ""
 
             line_items_zoho = [
-                {"name": it.item_description, "rate": it.unit_rate or it.amount, "quantity": it.quantity}
+                {
+                    "name": it.item_description,
+                    "rate": it.unit_rate or it.amount,
+                    "quantity": it.quantity,
+                    **({"description": it.item_description} if include_line_desc else {}),
+                    **({"account_name": client_default_gl} if client_default_gl else {}),
+                }
                 for it in extracted.items
-            ] if extracted.items else [{"name": "Vendor Supplies", "rate": extracted.total_amount, "quantity": 1}]
+            ] if extracted.items else [
+                {
+                    "name": "Vendor Supplies",
+                    "rate": extracted.total_amount,
+                    "quantity": 1,
+                    **({"account_name": client_default_gl} if client_default_gl else {}),
+                }
+            ]
+
+            base_notes = f"Processed by F-AP Agent. WHT: {tax_calc.get('wht_rate_percent')}% ({tax_calc.get('wht_amount')} {extracted.currency}). Net: {tax_calc.get('net_payable')}"
+            full_notes = f"{base_notes} | Terms: {client_terms_note}" if client_terms_note else base_notes
 
             bill_req = ZohoDraftBillRequest(
                 vendor_id=vendor_id or f"vnd_{int(time.time())}",
                 bill_number=bill_number,
                 date=extracted.bill_date,
-                due_date=extracted.due_date,
+                due_date=effective_due_date,
                 line_items=line_items_zoho,
-                notes=f"Processed by F-AP Agent. WHT: {tax_calc.get('wht_rate_percent')}% ({tax_calc.get('wht_amount')} {extracted.currency}). Net: {tax_calc.get('net_payable')}",
+                notes=full_notes,
             )
             try:
                 bill_resp = await zoho.create_draft_bill(bill_req)

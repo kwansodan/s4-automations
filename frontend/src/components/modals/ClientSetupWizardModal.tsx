@@ -71,7 +71,7 @@ export const ClientSetupWizardModal: React.FC = () => {
   const [varianceTolerance, setVarianceTolerance] = useState<number>(5.0);
   const [confidenceThreshold, setConfidenceThreshold] = useState<number>(80);
   const [enableSheetsSync, setEnableSheetsSync] = useState<boolean>(true);
-  const [notificationEmail, setNotificationEmail] = useState<string>('cdanso@service4gh.com');
+  const [notificationEmail, setNotificationEmail] = useState<string>('');
 
   // Step 3 Stakeholder Team Members State
   const [teamMembers, setTeamMembers] = useState<OrganizationTeamMember[]>([

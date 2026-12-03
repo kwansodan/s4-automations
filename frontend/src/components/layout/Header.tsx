@@ -1,17 +1,11 @@
 import React from 'react';
 import { useAuth } from '../../context/AuthContext';
-import { useClient } from '../../context/ClientContext';
 import { useAutomation } from '../../context/AutomationContext';
 import { useErrors } from '../../context/ErrorContext';
 import { ClientSwitcher } from './ClientSwitcher';
 import {
   Menu,
-  RefreshCw,
-  Zap,
   Calendar,
-  Layers,
-  Building,
-  ShieldCheck,
   AlertTriangle,
   Terminal,
 } from 'lucide-react';
@@ -25,27 +19,26 @@ interface HeaderProps {
 }
 
 export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu }) => {
-  const { user } = useAuth();
-  const { currentClient } = useClient();
+  const { user, isPlatformAdmin } = useAuth();
   const {
-    activeTab,
     selectedMonth,
     setSelectedMonth,
     selectedYear,
     setSelectedYear,
     health,
-    refreshAll,
-    isLoading,
     pipelineProgress,
     setIsTeamModalOpen,
     setIsDockDismissed,
   } = useAutomation();
-  const { errors, unreadErrorsCount, openDebugDrawer } = useErrors();
+  const { errors, openDebugDrawer } = useErrors();
+
+  const canViewPlatformDiagnostics =
+    isPlatformAdmin && user?.email?.toLowerCase() !== 's4bookkeeping@service4gh.com';
 
   return (
     <header className="sticky top-0 z-30 bg-white/90 backdrop-blur-md border-b border-[#E2E8F0] h-16 shadow-[0_1px_2px_0_rgba(15,23,42,0.03)]">
       <div className="h-full px-4 sm:px-6 flex items-center justify-between gap-4">
-        
+
         {/* Left: Mobile Toggle & Client Switcher */}
         <div className="flex items-center gap-3">
           <button
@@ -155,40 +148,31 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu }) => {
             </button>
           )}
 
-          {/* Sync Button */}
-          <button
-            onClick={() => refreshAll()}
-            disabled={isLoading}
-            title="Refresh data"
-            className="flex items-center gap-1.5 text-xs font-semibold px-2.5 sm:px-3 py-1.5 text-slate-700 hover:text-slate-900 bg-white border border-[#E2E8F0] hover:bg-slate-50 rounded-xl transition cursor-pointer shadow-sm"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin text-[#0284C7]' : 'text-slate-400'}`} />
-            <span className="hidden sm:inline">Sync</span>
-          </button>
-
-          {/* In-App Debug Inspector Trigger */}
-          <button
-            onClick={() => openDebugDrawer('errors')}
-            className={`flex items-center gap-1.5 text-xs font-bold px-2.5 sm:px-3 py-1.5 rounded-xl border transition cursor-pointer shadow-sm ${
-              errors.length > 0
-                ? 'bg-[#FFF1F2] hover:bg-rose-100 border-[#FECDD3] text-[#E11D48] animate-pulse'
-                : 'bg-white hover:bg-slate-50 border-[#E2E8F0] text-slate-600 hover:text-[#0284C7]'
-            }`}
-            title="System Diagnostics (Ctrl+Shift+D)"
-          >
-            {errors.length > 0 ? (
-              <>
-                <AlertTriangle className="w-3.5 h-3.5 text-[#E11D48]" />
-                <span className="font-mono">{errors.length}</span>
-                <span className="hidden sm:inline font-mono">{errors.length === 1 ? 'Issue' : 'Issues'}</span>
-              </>
-            ) : (
-              <>
-                <Terminal className="w-3.5 h-3.5 text-slate-400" />
-                <span className="hidden md:inline font-mono">Debug</span>
-              </>
-            )}
-          </button>
+          {/* In-App Debug Inspector Trigger (Platform Super-Admin Only) */}
+          {canViewPlatformDiagnostics && (
+            <button
+              onClick={() => openDebugDrawer('errors')}
+              className={`flex items-center gap-1.5 text-xs font-bold px-2.5 sm:px-3 py-1.5 rounded-xl border transition cursor-pointer shadow-sm ${
+                errors.length > 0
+                  ? 'bg-[#FFF1F2] hover:bg-rose-100 border-[#FECDD3] text-[#E11D48] animate-pulse'
+                  : 'bg-white hover:bg-slate-50 border-[#E2E8F0] text-slate-600 hover:text-[#0284C7]'
+              }`}
+              title="System Diagnostics (Ctrl+Shift+D)"
+            >
+              {errors.length > 0 ? (
+                <>
+                  <AlertTriangle className="w-3.5 h-3.5 text-[#E11D48]" />
+                  <span className="font-mono">{errors.length}</span>
+                  <span className="hidden sm:inline font-mono">{errors.length === 1 ? 'Issue' : 'Issues'}</span>
+                </>
+              ) : (
+                <>
+                  <Terminal className="w-3.5 h-3.5 text-slate-400" />
+                  <span className="hidden md:inline font-mono">Debug</span>
+                </>
+              )}
+            </button>
+          )}
         </div>
 
       </div>

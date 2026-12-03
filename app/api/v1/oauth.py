@@ -13,11 +13,12 @@ from fastapi import APIRouter, HTTPException, Query, Request, status, Depends
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.config import settings
 from app.db.session import get_engine
-from app.models.db_models import ClientOrganization
-from app.api.deps import require_admin_user, get_optional_user
+from app.models.db_models import ClientOrganization, Organization
+from app.api.deps import require_admin_user, require_org_admin, get_optional_user, verify_org_access
 from app.utils.logging import get_logger
 
 logger = get_logger("oauth")
@@ -1859,4 +1860,419 @@ async def linkedin_callback(
     except Exception as e:
         logger.error(f"LinkedIn OAuth callback error: {e}")
         return _render_error_html("LinkedIn", "🔗", "#0A66C2", "Exception", str(e))
+
+
+# -------------------------------------------------------------------------
+# Multi-Platform Subscriber Organization Accounting Connections Hub
+# Supports: Zoho Books, QuickBooks Online, Xero, Wave Accounting, Sage Accounting
+# -------------------------------------------------------------------------
+
+ACCOUNTING_PLATFORM_REGISTRY: Dict[str, Dict[str, Any]] = {
+    "zoho_books": {
+        "id": "zoho_books",
+        "name": "Zoho Books",
+        "icon": "🟢",
+        "auth_type": "oauth2",
+        "protocol": "REST API v3 / OAuth2",
+    },
+    "quickbooks_online": {
+        "id": "quickbooks_online",
+        "name": "QuickBooks Online",
+        "icon": "📗",
+        "auth_type": "oauth2",
+        "protocol": "Intuit REST API / OAuth2",
+    },
+    "xero": {
+        "id": "xero",
+        "name": "Xero Accounting",
+        "icon": "🔵",
+        "auth_type": "oauth2",
+        "protocol": "Xero API v2 / OAuth2",
+    },
+    "wave": {
+        "id": "wave",
+        "name": "Wave Accounting",
+        "icon": "🌊",
+        "auth_type": "oauth2_or_token",
+        "protocol": "Wave GraphQL API / OAuth2 & Full Access Token",
+    },
+    "sage_business_cloud": {
+        "id": "sage_business_cloud",
+        "name": "Sage Accounting",
+        "icon": "🌿",
+        "auth_type": "oauth2_or_token",
+        "protocol": "Sage Business Cloud REST API v3.1 / OAuth2",
+    },
+}
+
+
+class AccountingAppConnectionPayload(BaseModel):
+    business_id: Optional[str] = Field(default=None, description="Platform Business / Company / Organization ID")
+    business_name: Optional[str] = Field(default=None, description="Display name of connected company or firm practice")
+    access_token: Optional[str] = Field(default=None, description="API Full Access Token or OAuth2 Access Token")
+    refresh_token: Optional[str] = Field(default=None, description="Optional OAuth2 Refresh Token")
+    api_region: Optional[str] = Field(default="global", description="Optional API region (e.g. global, us, uk, za, eu)")
+    client_id: Optional[str] = Field(default=None, description="Optional ClientOrganization ID to also bind immediately")
+
+
+def get_wave_redirect_uri(request: Optional[Request]) -> str:
+    if settings.WAVE_REDIRECT_URI:
+        return settings.WAVE_REDIRECT_URI
+    return f"{_resolve_base_url(request)}/api/v1/oauth/wave/callback"
+
+
+def get_sage_redirect_uri(request: Optional[Request]) -> str:
+    if settings.SAGE_REDIRECT_URI:
+        return settings.SAGE_REDIRECT_URI
+    return f"{_resolve_base_url(request)}/api/v1/oauth/sage/callback"
+
+
+def _sanitize_org_connection(platform_id: str, raw: Optional[Dict[str, Any]], client_connected_count: int = 0) -> Dict[str, Any]:
+    meta = ACCOUNTING_PLATFORM_REGISTRY.get(platform_id, {"id": platform_id, "name": platform_id, "icon": "📘", "auth_type": "oauth2", "protocol": "REST API"})
+    cfg = dict(raw or {})
+    is_connected = bool(
+        cfg.get("is_connected")
+        or cfg.get("access_token")
+        or cfg.get("refresh_token")
+        or client_connected_count > 0
+    )
+    return {
+        "platform": platform_id,
+        "name": meta["name"],
+        "icon": meta["icon"],
+        "auth_type": meta["auth_type"],
+        "protocol": meta["protocol"],
+        "is_connected": is_connected,
+        "business_id": cfg.get("business_id") or cfg.get("org_id") or "",
+        "business_name": cfg.get("business_name") or cfg.get("org_name") or "",
+        "api_region": cfg.get("api_region") or "global",
+        "connected_at": cfg.get("connected_at"),
+        "connected_by": cfg.get("connected_by"),
+        "has_token": bool(cfg.get("access_token") or cfg.get("refresh_token")),
+        "linked_clients_count": client_connected_count,
+    }
+
+
+@router.get("/organization/{org_id}/connections", summary="List All Connected Cloud Accounting Apps for a Subscriber Entity")
+async def list_organization_accounting_connections(
+    org_id: str,
+    user: Dict[str, Any] = Depends(require_org_admin),
+) -> Dict[str, Any]:
+    """Returns connection status across Zoho Books, QuickBooks Online, Xero, Wave, and Sage Accounting for the subscriber entity."""
+    eff_org = verify_org_access(user, org_id) or org_id
+    with Session(get_engine()) as session:
+        org = session.get(Organization, eff_org)
+        if not org:
+            raise HTTPException(status_code=404, detail=f"Organization '{eff_org}' not found.")
+
+        org_conns = dict(org.accounting_connections or {})
+
+        # Inspect sub-clients to count active linkages per platform
+        clients = session.exec(
+            select(ClientOrganization).where(ClientOrganization.organization_id == org.id)
+        ).all()
+        client_platform_counts: Dict[str, int] = {k: 0 for k in ACCOUNTING_PLATFORM_REGISTRY}
+        client_platform_samples: Dict[str, Dict[str, Any]] = {}
+        for c in clients:
+            cc = c.custom_config or {}
+            # Check Zoho
+            if cc.get("zoho_refresh_token") or (c.accounting_software == "zoho_books" and c.zoho_org_id):
+                client_platform_counts["zoho_books"] += 1
+                client_platform_samples.setdefault("zoho_books", {
+                    "org_id": c.zoho_org_id or cc.get("zoho_org_id") or "",
+                    "org_name": cc.get("zoho_org_name") or c.name,
+                    "connected_at": cc.get("zoho_connected_at"),
+                })
+            # Check QuickBooks
+            if cc.get("quickbooks_refresh_token") or cc.get("quickbooks_realm_id"):
+                client_platform_counts["quickbooks_online"] += 1
+                client_platform_samples.setdefault("quickbooks_online", {
+                    "org_id": cc.get("quickbooks_realm_id") or "",
+                    "org_name": cc.get("quickbooks_company_name") or c.name,
+                    "connected_at": cc.get("quickbooks_connected_at"),
+                })
+            # Check Xero
+            if cc.get("xero_refresh_token") or cc.get("xero_tenant_id"):
+                client_platform_counts["xero"] += 1
+                client_platform_samples.setdefault("xero", {
+                    "org_id": cc.get("xero_tenant_id") or "",
+                    "org_name": cc.get("xero_tenant_name") or c.name,
+                    "connected_at": cc.get("xero_connected_at"),
+                })
+            # Check Wave
+            if cc.get("wave_access_token") or cc.get("wave_business_id"):
+                client_platform_counts["wave"] += 1
+                client_platform_samples.setdefault("wave", {
+                    "business_id": cc.get("wave_business_id") or "",
+                    "business_name": cc.get("wave_business_name") or c.name,
+                    "connected_at": cc.get("wave_connected_at"),
+                })
+            # Check Sage
+            if cc.get("sage_access_token") or cc.get("sage_business_id"):
+                client_platform_counts["sage_business_cloud"] += 1
+                client_platform_samples.setdefault("sage_business_cloud", {
+                    "business_id": cc.get("sage_business_id") or "",
+                    "business_name": cc.get("sage_business_name") or c.name,
+                    "connected_at": cc.get("sage_connected_at"),
+                })
+
+        connections = []
+        for p_id in ACCOUNTING_PLATFORM_REGISTRY:
+            merged_raw = dict(client_platform_samples.get(p_id) or {})
+            if isinstance(org_conns.get(p_id), dict):
+                merged_raw.update(org_conns[p_id])
+            connections.append(
+                _sanitize_org_connection(p_id, merged_raw, client_platform_counts.get(p_id, 0))
+            )
+
+        return {
+            "organization_id": org.id,
+            "organization_name": org.name,
+            "connected_count": sum(1 for c in connections if c["is_connected"]),
+            "connections": connections,
+        }
+
+
+@router.post("/organization/{org_id}/connections/{platform}", summary="Add or Update Cloud Accounting App Connection for Subscriber Entity")
+async def save_organization_accounting_connection(
+    org_id: str,
+    platform: str,
+    payload: AccountingAppConnectionPayload,
+    user: Dict[str, Any] = Depends(require_org_admin),
+) -> Dict[str, Any]:
+    """Saves a cloud accounting app connection (Zoho, QuickBooks, Xero, Wave, or Sage) at the Subscriber Organization level."""
+    norm_platform = platform.strip().lower()
+    if norm_platform not in ACCOUNTING_PLATFORM_REGISTRY:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported platform '{platform}'. Supported: {', '.join(ACCOUNTING_PLATFORM_REGISTRY.keys())}",
+        )
+
+    eff_org = verify_org_access(user, org_id) or org_id
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    with Session(get_engine()) as session:
+        org = session.get(Organization, eff_org)
+        if not org:
+            raise HTTPException(status_code=404, detail=f"Organization '{eff_org}' not found.")
+
+        conns = dict(org.accounting_connections or {})
+        existing = dict(conns.get(norm_platform) or {})
+        existing["is_connected"] = True
+        if payload.business_id is not None:
+            existing["business_id"] = payload.business_id.strip()
+        if payload.business_name is not None:
+            existing["business_name"] = payload.business_name.strip()
+        if payload.access_token and payload.access_token.strip():
+            existing["access_token"] = payload.access_token.strip()
+        if payload.refresh_token and payload.refresh_token.strip():
+            existing["refresh_token"] = payload.refresh_token.strip()
+        if payload.api_region:
+            existing["api_region"] = payload.api_region.strip()
+        existing["connected_at"] = now_iso
+        existing["connected_by"] = user.get("email", "admin")
+
+        conns[norm_platform] = existing
+        org.accounting_connections = conns
+        org.updated_at = datetime.now(timezone.utc)
+        flag_modified(org, "accounting_connections")
+        session.add(org)
+
+        # Optionally bind to a specific client immediately
+        if payload.client_id:
+            client_obj = session.get(ClientOrganization, payload.client_id)
+            if client_obj and client_obj.organization_id == org.id:
+                cc = dict(client_obj.custom_config or {})
+                if norm_platform == "wave":
+                    if payload.business_id:
+                        cc["wave_business_id"] = payload.business_id.strip()
+                    if payload.business_name:
+                        cc["wave_business_name"] = payload.business_name.strip()
+                    if payload.access_token:
+                        cc["wave_access_token"] = payload.access_token.strip()
+                    cc["wave_connected_at"] = now_iso
+                elif norm_platform == "sage_business_cloud":
+                    if payload.business_id:
+                        cc["sage_business_id"] = payload.business_id.strip()
+                    if payload.business_name:
+                        cc["sage_business_name"] = payload.business_name.strip()
+                    if payload.access_token:
+                        cc["sage_access_token"] = payload.access_token.strip()
+                    cc["sage_connected_at"] = now_iso
+                client_obj.custom_config = cc
+                flag_modified(client_obj, "custom_config")
+                session.add(client_obj)
+
+        session.commit()
+        session.refresh(org)
+
+        return {
+            "success": True,
+            "message": f"{ACCOUNTING_PLATFORM_REGISTRY[norm_platform]['name']} connected for {org.name}.",
+            "connection": _sanitize_org_connection(norm_platform, existing, 0),
+        }
+
+
+@router.delete("/organization/{org_id}/connections/{platform}", summary="Disconnect Cloud Accounting App from Subscriber Entity")
+async def delete_organization_accounting_connection(
+    org_id: str,
+    platform: str,
+    user: Dict[str, Any] = Depends(require_org_admin),
+) -> Dict[str, Any]:
+    """Removes a subscriber-level cloud accounting app connection."""
+    norm_platform = platform.strip().lower()
+    if norm_platform not in ACCOUNTING_PLATFORM_REGISTRY:
+        raise HTTPException(status_code=400, detail=f"Unsupported platform '{platform}'.")
+
+    eff_org = verify_org_access(user, org_id) or org_id
+    with Session(get_engine()) as session:
+        org = session.get(Organization, eff_org)
+        if not org:
+            raise HTTPException(status_code=404, detail=f"Organization '{eff_org}' not found.")
+
+        conns = dict(org.accounting_connections or {})
+        conns.pop(norm_platform, None)
+        org.accounting_connections = conns
+        org.updated_at = datetime.now(timezone.utc)
+        flag_modified(org, "accounting_connections")
+        session.add(org)
+        session.commit()
+
+        return {
+            "success": True,
+            "message": f"Disconnected {ACCOUNTING_PLATFORM_REGISTRY[norm_platform]['name']} from {org.name}.",
+        }
+
+
+# -------------------------------------------------------------------------
+# Wave Accounting OAuth2 & Full Access Token Endpoints
+# -------------------------------------------------------------------------
+
+@router.get("/wave/authorize-url", summary="Get Wave Accounting OAuth2 Authorization URL")
+async def get_wave_authorize_url(
+    request: Request,
+    client_id: str = Query(default="anr_group"),
+    redirect_uri_override: Optional[str] = Query(default=None),
+) -> Dict[str, Any]:
+    redirect_uri = redirect_uri_override or get_wave_redirect_uri(request)
+    state = generate_oauth_state(client_id)
+    app_id = settings.WAVE_CLIENT_ID or ""
+    auth_url = (
+        f"https://api.waveapps.com/oauth2/authorize/?"
+        f"client_id={app_id}&response_type=code&scope=account:read+business:read+customer:read+customer:write+invoice:read+invoice:write+product:read&"
+        f"redirect_uri={httpx.URL(redirect_uri)}&state={state}"
+    ) if app_id else ""
+    return {
+        "platform": "wave",
+        "authorize_url": auth_url,
+        "client_id": client_id,
+        "redirect_uri": redirect_uri,
+        "app_client_id": app_id,
+        "supports_direct_token": True,
+    }
+
+
+@router.get("/wave/status", summary="Get Wave Accounting Connection Status")
+async def get_wave_status(client_id: str = Query(...)) -> Dict[str, Any]:
+    with Session(get_engine()) as session:
+        client_obj = session.get(ClientOrganization, client_id)
+        if not client_obj:
+            return {"platform": "wave", "is_connected": False}
+        cc = client_obj.custom_config or {}
+        org = session.get(Organization, client_obj.organization_id) if client_obj.organization_id else None
+        org_wave = (org.accounting_connections or {}).get("wave") if org else {}
+        is_conn = bool(cc.get("wave_access_token") or (org_wave and org_wave.get("is_connected")))
+        return {
+            "platform": "wave",
+            "is_connected": is_conn,
+            "org_id": cc.get("wave_business_id") or (org_wave or {}).get("business_id") or "",
+            "org_name": cc.get("wave_business_name") or (org_wave or {}).get("business_name") or client_obj.name,
+            "connected_at": cc.get("wave_connected_at") or (org_wave or {}).get("connected_at"),
+        }
+
+
+@router.post("/wave/disconnect", summary="Disconnect Wave Accounting from Client")
+async def disconnect_wave(
+    client_id: str = Query(...),
+    _user: Dict[str, Any] = Depends(require_org_admin),
+) -> Dict[str, Any]:
+    with Session(get_engine()) as session:
+        client_obj = session.get(ClientOrganization, client_id)
+        if not client_obj:
+            raise HTTPException(status_code=404, detail=f"Client '{client_id}' not found.")
+        cc = dict(client_obj.custom_config or {})
+        for k in ("wave_access_token", "wave_refresh_token", "wave_business_id", "wave_business_name", "wave_connected_at"):
+            cc.pop(k, None)
+        client_obj.custom_config = cc
+        flag_modified(client_obj, "custom_config")
+        session.add(client_obj)
+        session.commit()
+        return {"success": True, "message": f"Wave Accounting disconnected for '{client_obj.name}'."}
+
+
+# -------------------------------------------------------------------------
+# Sage Business Cloud Accounting OAuth2 & Token Endpoints
+# -------------------------------------------------------------------------
+
+@router.get("/sage/authorize-url", summary="Get Sage Accounting OAuth2 Authorization URL")
+async def get_sage_authorize_url(
+    request: Request,
+    client_id: str = Query(default="anr_group"),
+    redirect_uri_override: Optional[str] = Query(default=None),
+) -> Dict[str, Any]:
+    redirect_uri = redirect_uri_override or get_sage_redirect_uri(request)
+    state = generate_oauth_state(client_id)
+    app_id = settings.SAGE_CLIENT_ID or ""
+    auth_url = (
+        f"https://www.sageone.com/oauth2/auth/central?"
+        f"filter=apiv3.1&response_type=code&client_id={app_id}&"
+        f"redirect_uri={httpx.URL(redirect_uri)}&scope=full_access&state={state}"
+    ) if app_id else ""
+    return {
+        "platform": "sage_business_cloud",
+        "authorize_url": auth_url,
+        "client_id": client_id,
+        "redirect_uri": redirect_uri,
+        "app_client_id": app_id,
+        "supports_direct_token": True,
+    }
+
+
+@router.get("/sage/status", summary="Get Sage Accounting Connection Status")
+async def get_sage_status(client_id: str = Query(...)) -> Dict[str, Any]:
+    with Session(get_engine()) as session:
+        client_obj = session.get(ClientOrganization, client_id)
+        if not client_obj:
+            return {"platform": "sage_business_cloud", "is_connected": False}
+        cc = client_obj.custom_config or {}
+        org = session.get(Organization, client_obj.organization_id) if client_obj.organization_id else None
+        org_sage = (org.accounting_connections or {}).get("sage_business_cloud") if org else {}
+        is_conn = bool(cc.get("sage_access_token") or (org_sage and org_sage.get("is_connected")))
+        return {
+            "platform": "sage_business_cloud",
+            "is_connected": is_conn,
+            "org_id": cc.get("sage_business_id") or (org_sage or {}).get("business_id") or "",
+            "org_name": cc.get("sage_business_name") or (org_sage or {}).get("business_name") or client_obj.name,
+            "connected_at": cc.get("sage_connected_at") or (org_sage or {}).get("connected_at"),
+        }
+
+
+@router.post("/sage/disconnect", summary="Disconnect Sage Accounting from Client")
+async def disconnect_sage(
+    client_id: str = Query(...),
+    _user: Dict[str, Any] = Depends(require_org_admin),
+) -> Dict[str, Any]:
+    with Session(get_engine()) as session:
+        client_obj = session.get(ClientOrganization, client_id)
+        if not client_obj:
+            raise HTTPException(status_code=404, detail=f"Client '{client_id}' not found.")
+        cc = dict(client_obj.custom_config or {})
+        for k in ("sage_access_token", "sage_refresh_token", "sage_business_id", "sage_business_name", "sage_connected_at"):
+            cc.pop(k, None)
+        client_obj.custom_config = cc
+        flag_modified(client_obj, "custom_config")
+        session.add(client_obj)
+        session.commit()
+        return {"success": True, "message": f"Sage Accounting disconnected for '{client_obj.name}'."}
+
 

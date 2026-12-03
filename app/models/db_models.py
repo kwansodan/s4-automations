@@ -93,6 +93,13 @@ class Organization(SQLModel, table=True):
     # Storage Mode: platform_managed or byos
     storage_strategy: str = Field(default="platform_managed", description="platform_managed, byos_google, byos_onedrive")
     storage_credentials: Dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
+
+    # Multi-Platform Cloud Accounting App Connections (Zoho, QuickBooks, Xero, Wave, Sage)
+    accounting_connections: Dict[str, Any] = Field(
+        default_factory=dict,
+        sa_column=Column(JSON),
+        description="Connected cloud accounting platforms for this subscriber organization",
+    )
     
     # Subscription & Billing Lifecycle
     subscription_status: str = Field(default="ACTIVE", description="ACTIVE, TRIALING, PAST_DUE, GRACE_PERIOD, CANCELED, SUSPENDED")

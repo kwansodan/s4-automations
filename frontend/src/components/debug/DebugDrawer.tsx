@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { useAuth } from '../../context/AuthContext';
 import { useErrors } from '../../context/ErrorContext';
 import {
   X,
@@ -23,6 +24,7 @@ import { fetchServerLogsApi, clearServerLogsApi, fetchSystemDebugDumpApi } from 
 import type { AppError, NetworkRequestRecord, ServerLogRecord, SystemDebugDump } from '../../types/errors';
 
 export const DebugDrawer: React.FC = () => {
+  const { user, isPlatformAdmin } = useAuth();
   const {
     isDebugDrawerOpen,
     closeDebugDrawer,
@@ -34,6 +36,9 @@ export const DebugDrawer: React.FC = () => {
     openDebugDrawer,
     generateDiagnosticReport,
   } = useErrors();
+
+  const canViewDiagnostics =
+    isPlatformAdmin && user?.email?.toLowerCase() !== 's4bookkeeping@service4gh.com';
 
   const [activeTab, setActiveTab] = useState<'errors' | 'network' | 'logs' | 'health'>('errors');
   const [selectedErrorId, setSelectedErrorId] = useState<string | null>(null);
@@ -85,15 +90,15 @@ export const DebugDrawer: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (!isDebugDrawerOpen) return;
+    if (!isDebugDrawerOpen || !canViewDiagnostics) return;
     if (activeTab === 'logs') {
       loadServerLogs();
     } else if (activeTab === 'health') {
       loadDebugDump();
     }
-  }, [isDebugDrawerOpen, activeTab, loadServerLogs, loadDebugDump]);
+  }, [isDebugDrawerOpen, canViewDiagnostics, activeTab, loadServerLogs, loadDebugDump]);
 
-  if (!isDebugDrawerOpen) return null;
+  if (!isDebugDrawerOpen || !canViewDiagnostics) return null;
 
   const handleCopyReport = () => {
     const report = generateDiagnosticReport();

@@ -1,14 +1,16 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useClient } from '../../../context/ClientContext';
 import { useAutomation } from '../../../context/AutomationContext';
 import { useErrors } from '../../../context/ErrorContext';
 import {
-  testClientIngestion,
   triggerClientPipeline,
   fetchClientTransactions,
+  fetchAvailableClientAgents,
+  activateStockAgentForClient,
+  createCheckoutSession,
 } from '../../../lib/api';
 import { ACCOUNTING_PLATFORMS } from '../../../types/client';
-import type { IngestionPipeline, PipelineRunSummary, AccountingSection } from '../../../types/client';
+import type { IngestionPipeline, PipelineRunSummary, AccountingSection, AvailableStockAgentItem } from '../../../types/client';
 import { StreamExecutionResultModal } from '../../modals/StreamExecutionResultModal';
 import { PipelineSetupWizardModal } from '../../modals/PipelineSetupWizardModal';
 import {
@@ -66,9 +68,6 @@ export const ClientOverviewTab: React.FC = () => {
   const [triggeringPipeId, setTriggeringPipeId] = useState<string | null>(null);
   const [isBatchRunning, setIsBatchRunning] = useState(false);
   const [batchProgress, setBatchProgress] = useState<{ current: number; total: number; currentName: string } | null>(null);
-  const [isProbing, setIsProbing] = useState(false);
-  const [probeResult, setProbeResult] = useState<any | null>(null);
-  const [showBlueprint, setShowBlueprint] = useState(false);
   const [activeRunSummary, setActiveRunSummary] = useState<PipelineRunSummary | null>(null);
   const [filterSection, setFilterSection] = useState<'ALL' | AccountingSection>('ALL');
 
@@ -169,42 +168,78 @@ export const ClientOverviewTab: React.FC = () => {
     }, 0);
   }, [transactions]);
 
-  // Handler: Ingestion Connectivity Test Probe
-  const handleTestProbe = async () => {
-    setIsProbing(true);
-    setProbeResult(null);
+  // Agent Marketplace Showcase: top 3 most subscribed agents not yet activated for this client
+  const [topUnsubscribed, setTopUnsubscribed] = useState<AvailableStockAgentItem[]>([]);
+  const [isLoadingShowcase, setIsLoadingShowcase] = useState(false);
+  const [activatingTemplateId, setActivatingTemplateId] = useState<string | null>(null);
+  const [checkoutTemplateId, setCheckoutTemplateId] = useState<string | null>(null);
+
+  const loadShowcase = useCallback(async () => {
+    if (!currentClient?.id) return;
+    setIsLoadingShowcase(true);
     try {
-      const res = await testClientIngestion(currentClient.id);
-      setProbeResult(res);
-      if (res.success === false || res.status === 'FAILED') {
-        addLog('error', `[PROBE] Ingestion test failed for ${currentClient.name}: ${res.message}`);
-        reportError({
-          severity: 'error',
-          category: 'pipeline',
-          title: `Probe Failed: ${currentClient.name}`,
-          message: res.message,
-          endpoint: `/api/v1/clients/${currentClient.id}/ingestion/test`,
-          responseData: res,
-          showToast: true,
-        });
-        await syncServerIssuesNow();
-      } else {
-        addLog('info', `[PROBE] Ingestion test for ${currentClient.name}: ${res.message}`);
-      }
+      const res = await fetchAvailableClientAgents(currentClient.id);
+      const top =
+        res.top_recommended_unsubscribed && res.top_recommended_unsubscribed.length > 0
+          ? res.top_recommended_unsubscribed
+          : [...(res.available_agents || [])]
+              .filter((a) => !a.is_active_for_client)
+              .sort((a, b) => (b.subscriber_count || 0) - (a.subscriber_count || 0));
+      setTopUnsubscribed(top.slice(0, 3));
+    } catch (err) {
+      console.warn('Could not load agent showcase:', err);
+      setTopUnsubscribed([]);
+    } finally {
+      setIsLoadingShowcase(false);
+    }
+  }, [currentClient?.id]);
+
+  useEffect(() => {
+    loadShowcase();
+  }, [loadShowcase]);
+
+  const handleShowcaseActivate = async (templateId: string, templateName: string) => {
+    setActivatingTemplateId(templateId);
+    try {
+      addLog('info', `Starting free trial of "${templateName}" for ${currentClient.name}...`);
+      const res = await activateStockAgentForClient(currentClient.id, templateId);
+      addLog('success', res.message || `Activated ${templateName} successfully.`);
+      await refreshClients();
+      await loadShowcase();
     } catch (err: any) {
-      setProbeResult({ success: false, message: err.message });
-      addLog('error', `Ingestion probe failed: ${err.message}`);
+      addLog('error', `Failed to activate ${templateName}: ${err.message}`);
       reportError({
         severity: 'error',
         category: 'pipeline',
-        title: `Probe Error: ${currentClient.name}`,
+        title: `Agent Activation Error: ${templateName}`,
         message: err.message,
-        endpoint: `/api/v1/clients/${currentClient.id}/ingestion/test`,
         showToast: true,
       });
-      await syncServerIssuesNow();
     } finally {
-      setIsProbing(false);
+      setActivatingTemplateId(null);
+    }
+  };
+
+  const handleShowcaseSubscribe = async (templateId: string, templateName: string) => {
+    setCheckoutTemplateId(templateId);
+    try {
+      addLog('info', `Initializing Paystack checkout for ${templateName} (GHS 500/mo)...`);
+      const res = await createCheckoutSession({
+        payment_type: 'AGENT_SUBSCRIPTION',
+        agent_template_id: templateId,
+        client_id: currentClient.id,
+        amount_ghs: 500.0,
+      });
+      if (res.authorization_url) {
+        window.location.href = res.authorization_url;
+      } else {
+        alert(res.message || res.status || 'Could not initialize Paystack checkout.');
+      }
+    } catch (err: any) {
+      addLog('error', `Checkout error: ${err.message}`);
+      alert(`Checkout error: ${err.message}`);
+    } finally {
+      setCheckoutTemplateId(null);
     }
   };
 
@@ -365,40 +400,6 @@ export const ClientOverviewTab: React.FC = () => {
 
         <div className="flex items-center gap-2.5 flex-wrap shrink-0">
           <button
-            onClick={() => setShowBlueprint((prev) => !prev)}
-            className={`flex items-center gap-1.5 text-xs font-semibold px-3 py-2 rounded-xl border transition cursor-pointer shadow-xs ${
-              showBlueprint
-                ? 'bg-[#F0F9FF] border-[#BAE6FD] text-[#0284C7]'
-                : 'bg-white hover:bg-slate-50 border-[#E2E8F0] text-slate-700'
-            }`}
-          >
-            <BookOpen className="w-3.5 h-3.5 text-[#0284C7]" />
-            <span>Blueprint</span>
-            {showBlueprint ? <ChevronUp className="w-3.5 h-3.5 ml-0.5" /> : <ChevronDown className="w-3.5 h-3.5 ml-0.5" />}
-          </button>
-
-          <button
-            onClick={handleTestProbe}
-            disabled={isProbing}
-            className="flex items-center gap-1.5 bg-white hover:bg-slate-50 border border-[#E2E8F0] text-slate-700 text-xs font-semibold px-3 py-2 rounded-xl transition cursor-pointer shadow-xs disabled:opacity-50"
-            title="Probe connection to source folders and mailboxes"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${isProbing ? 'animate-spin text-[#0284C7]' : 'text-slate-400'}`} />
-            <span>{isProbing ? 'Probing...' : 'Test Ingestion'}</span>
-          </button>
-
-          <button
-            onClick={() => {
-              setEditingPipeline(null);
-              setIsWizardOpen(true);
-            }}
-            className="flex items-center gap-1.5 bg-white hover:bg-slate-50 border border-[#E2E8F0] text-slate-700 text-xs font-bold px-3.5 py-2 rounded-xl transition cursor-pointer shadow-xs"
-          >
-            <Plus className="w-3.5 h-3.5 text-[#0284C7]" />
-            <span>Add Agent</span>
-          </button>
-
-          <button
             onClick={handleRunAllStreams}
             disabled={isBatchRunning || activePipelines.length === 0}
             className="flex items-center gap-2 bg-[#0284C7] hover:bg-[#0EA5E9] text-white text-xs font-bold px-4 py-2 rounded-xl shadow-sm transition cursor-pointer disabled:opacity-50"
@@ -440,111 +441,6 @@ export const ClientOverviewTab: React.FC = () => {
               className="h-full bg-gradient-to-r from-sky-500 to-indigo-500 transition-all duration-500 rounded-full shadow-[0_0_10px_#38bdf8]"
               style={{ width: `${(batchProgress.current / batchProgress.total) * 100}%` }}
             />
-          </div>
-        </div>
-      )}
-
-      {/* 3. Dismissible Connectivity Probe Result */}
-      {probeResult && (
-        <div
-          className={`p-4 rounded-2xl border flex items-center justify-between gap-3 text-xs shadow-md animate-in fade-in ${
-            probeResult.success
-              ? 'bg-emerald-950/70 border-emerald-500/40 text-emerald-300'
-              : 'bg-rose-950/70 border-rose-500/40 text-rose-300'
-          }`}
-        >
-          <div className="flex items-center gap-2.5 min-w-0">
-            {probeResult.success ? (
-              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
-            ) : (
-              <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
-            )}
-            <span className="truncate">
-              <strong className="uppercase">{probeResult.status || (probeResult.success ? 'CONNECTED' : 'FAILED')}:</strong>{' '}
-              {probeResult.message}
-            </span>
-          </div>
-          <button
-            onClick={() => setProbeResult(null)}
-            className="text-slate-400 hover:text-white p-1 rounded transition cursor-pointer shrink-0"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
-
-      {/* 4. Collapsible Architecture Blueprint */}
-      {showBlueprint && (
-        <div className="glass-panel rounded-2xl p-5 shadow-lg border border-sky-500/30 bg-slate-950/90 animate-in fade-in duration-200">
-          <div className="flex items-center justify-between mb-3.5">
-            <div className="flex items-center gap-2">
-              <BookOpen className="w-4 h-4 text-sky-400" />
-              <h3 className="text-xs font-bold text-white uppercase tracking-wider">
-                Automation Architecture Blueprint
-              </h3>
-            </div>
-            <button
-              onClick={() => setShowBlueprint(false)}
-              className="text-xs text-slate-400 hover:text-slate-200 flex items-center gap-1 cursor-pointer"
-            >
-              <span>Collapse</span>
-              <ChevronUp className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            {currentClient.blueprints?.map((step, idx) => {
-              const isDone = step.status === 'active';
-              const isInProgress = step.status === 'in_progress';
-
-              return (
-                <div
-                  key={idx}
-                  className="bg-slate-900/60 border border-slate-800 rounded-xl p-3.5 flex items-start gap-3"
-                >
-                  <div
-                    className={`w-6 h-6 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 ${
-                      isDone
-                        ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
-                        : isInProgress
-                        ? 'bg-sky-500/20 text-sky-400 border border-sky-500/30'
-                        : 'bg-slate-800 text-slate-500'
-                    }`}
-                  >
-                    {idx + 1}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between mb-1">
-                      <span
-                        className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full flex items-center gap-1 ${
-                          isDone
-                            ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
-                            : isInProgress
-                            ? 'bg-sky-500/15 text-sky-400 border border-sky-500/30'
-                            : 'bg-slate-800 text-slate-500'
-                        }`}
-                      >
-                        {isDone ? (
-                          <>
-                            <CheckCircle2 className="w-2.5 h-2.5" /> Active
-                          </>
-                        ) : isInProgress ? (
-                          <>
-                            <Sparkles className="w-2.5 h-2.5 text-sky-400" /> In Progress
-                          </>
-                        ) : (
-                          <>
-                            <Clock className="w-2.5 h-2.5" /> Queued
-                          </>
-                        )}
-                      </span>
-                    </div>
-                    <h4 className="text-xs font-bold text-white mb-0.5">{step.title}</h4>
-                    <p className="text-[11px] text-slate-400 line-clamp-2">{step.desc}</p>
-                  </div>
-                </div>
-              );
-            })}
           </div>
         </div>
       )}
@@ -664,19 +560,19 @@ export const ClientOverviewTab: React.FC = () => {
 
       </div>
 
-      {/* 6. Executive Action Queue: Daily Focus Items */}
+      {/* 6. Agent Marketplace Showcase: Top 3 Most Subscribed Agents Not Yet Activated */}
       <div className="bg-white border border-[#E2E8F0] rounded-2xl p-6 shadow-sm space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#E2E8F0]">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-xl bg-[#F0F9FF] border border-[#BAE6FD] flex items-center justify-center text-[#0284C7]">
-              <Sparkles className="w-4 h-4" />
+              <TrendingUp className="w-4 h-4" />
             </div>
             <div>
               <h2 className="text-base font-bold text-slate-900 tracking-tight">
-                Daily Bookkeeping Action Queue
+                Most Subscribed Agents You Have Not Activated Yet
               </h2>
               <p className="text-xs text-slate-500">
-                Immediate items requiring review, classification, or client sign-off today.
+                The top autonomous agents trusted by other accounting firms, ready to deploy for {currentClient.name} in 1 click.
               </p>
             </div>
           </div>
@@ -686,167 +582,102 @@ export const ClientOverviewTab: React.FC = () => {
             className="flex items-center gap-1.5 text-xs font-semibold text-[#0284C7] hover:bg-[#F0F9FF] px-3.5 py-2 rounded-xl border border-[#BAE6FD] transition cursor-pointer self-start sm:self-auto shadow-xs"
           >
             <Layers className="w-3.5 h-3.5" />
-            <span>Manage All Agents ({pipelines.length}) &rarr;</span>
+            <span>View All Agents &rarr;</span>
           </button>
         </div>
 
-        {/* 3 Core Action Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-1">
-          {/* Action 1: Bank & Reconciliations */}
-          {activeSections.hasBank ? (
-            <div className="bg-[#F0F9FF] border border-[#BAE6FD] rounded-xl p-4 flex flex-col justify-between hover:border-[#0284C7] transition group">
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-xs font-bold text-[#0284C7] uppercase tracking-wider">Banking &amp; Suspense</span>
-                  <Landmark className="w-4 h-4 text-[#0284C7]" />
-                </div>
-                <h3 className="text-sm font-bold text-slate-900">Clarifications &amp; Feeds</h3>
-                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                  Review unclassified bank transactions and query clients.
-                </p>
-              </div>
-              <div className="pt-4 mt-2 border-t border-[#BAE6FD]">
-                <button
-                  onClick={() => navigateToClientSubTab('bank')}
-                  className="w-full flex items-center justify-center gap-1.5 bg-[#0284C7] hover:bg-[#0EA5E9] text-white text-xs font-semibold py-2 rounded-lg shadow-sm transition cursor-pointer"
-                >
-                  <span>Open Bank Queue</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="bg-slate-50/70 border border-dashed border-slate-300 rounded-xl p-4 flex flex-col justify-between hover:border-slate-400 transition group">
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">Banking &amp; Suspense</span>
-                  <Landmark className="w-4 h-4 text-slate-400" />
-                </div>
-                <h3 className="text-sm font-bold text-slate-700">Bank &amp; Reconciliations</h3>
-                <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-                  Not activated for this organization. Add a banking agent to connect statement parsing or live feeds.
-                </p>
-              </div>
-              <div className="pt-4 mt-2 border-t border-slate-200">
-                <button
-                  onClick={() => {
-                    setEditingPipeline(null);
-                    setWizardDefaultSection('BANK');
-                    setIsWizardOpen(true);
-                  }}
-                  className="w-full flex items-center justify-center gap-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-xs font-semibold py-2 rounded-lg shadow-2xs transition cursor-pointer"
-                >
-                  <span>Add Bank Agent</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-          )}
+        {isLoadingShowcase && topUnsubscribed.length === 0 ? (
+          <div className="p-8 text-center text-slate-500 flex items-center justify-center gap-2">
+            <RefreshCw className="w-4 h-4 animate-spin text-[#0284C7]" />
+            <span className="text-xs">Loading top agents...</span>
+          </div>
+        ) : topUnsubscribed.length === 0 ? (
+          <div className="bg-[#ECFDF5] border border-[#A7F3D0] rounded-xl p-6 text-center space-y-2">
+            <CheckCircle2 className="w-8 h-8 text-[#059669] mx-auto" />
+            <h3 className="text-sm font-bold text-slate-900">Complete Autonomous Fleet Active</h3>
+            <p className="text-xs text-slate-600 max-w-md mx-auto">
+              {currentClient.name} already runs every popular agent in the library. Review performance and channels in the Agents tab.
+            </p>
+            <button
+              onClick={() => navigateToClientSubTab('pipelines')}
+              className="inline-flex items-center gap-1.5 bg-[#059669] hover:bg-[#047857] text-white text-xs font-semibold px-4 py-2 rounded-lg shadow-sm transition cursor-pointer"
+            >
+              <span>Manage All Agents</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-1">
+            {topUnsubscribed.map((item, idx) => {
+              const rank = item.popularity_rank || idx + 1;
+              const subs = item.subscriber_count || 0;
+              const SectionIcon =
+                item.section === 'AR' ? Receipt : item.section === 'AP' ? DollarSign : item.section === 'BANK' ? Landmark : item.section === 'FR' ? TrendingUp : ShieldCheck;
+              const isActivating = activatingTemplateId === item.template_id;
+              const isCheckingOut = checkoutTemplateId === item.template_id;
 
-          {/* Action 2: Accounts Receivable */}
-          {activeSections.hasAr ? (
-            <div className="bg-white border border-[#E2E8F0] rounded-xl p-4 flex flex-col justify-between hover:border-slate-300 transition group">
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">Revenue Control</span>
-                  <Receipt className="w-4 h-4 text-slate-700" />
-                </div>
-                <h3 className="text-sm font-bold text-slate-900">Accounts Receivable</h3>
-                <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-                  {stagedCount > 0
-                    ? `${stagedCount} staged transactions (${currentClient.currency || 'GHS'} ${stagedAmount.toLocaleString()}) awaiting batch sign-off.`
-                    : 'All revenue slip extractions are up to date and reconciled.'}
-                </p>
-              </div>
-              <div className="pt-4 mt-2 border-t border-[#E2E8F0]">
-                <button
-                  onClick={() => navigateToClientSubTab('ar')}
-                  className="w-full flex items-center justify-center gap-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-[#E2E8F0] text-xs font-semibold py-2 rounded-lg transition cursor-pointer shadow-xs"
+              return (
+                <div
+                  key={item.template_id}
+                  className={`rounded-xl p-4 flex flex-col justify-between transition group border ${
+                    idx === 0
+                      ? 'bg-[#F0F9FF] border-[#BAE6FD] hover:border-[#0284C7]'
+                      : 'bg-white border-[#E2E8F0] hover:border-slate-300'
+                  }`}
                 >
-                  <span>Review Ledger</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="bg-slate-50/70 border border-dashed border-slate-300 rounded-xl p-4 flex flex-col justify-between hover:border-slate-400 transition group">
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">Revenue Control</span>
-                  <Receipt className="w-4 h-4 text-slate-400" />
-                </div>
-                <h3 className="text-sm font-bold text-slate-700">Accounts Receivable</h3>
-                <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-                  Not activated for this organization. Add an AR agent to ingest customer sales and delivery slips.
-                </p>
-              </div>
-              <div className="pt-4 mt-2 border-t border-slate-200">
-                <button
-                  onClick={() => {
-                    setEditingPipeline(null);
-                    setWizardDefaultSection('AR');
-                    setIsWizardOpen(true);
-                  }}
-                  className="w-full flex items-center justify-center gap-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-xs font-semibold py-2 rounded-lg shadow-2xs transition cursor-pointer"
-                >
-                  <span>Add AR Agent</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-          )}
+                  <div>
+                    <div className="flex items-center justify-between mb-2 gap-2">
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#0284C7] text-white uppercase tracking-wider">
+                        #{rank} Most Subscribed
+                      </span>
+                      <span className="text-[10px] font-semibold text-slate-500 flex items-center gap-1">
+                        <SectionIcon className="w-3.5 h-3.5 text-[#0284C7]" />
+                        {item.section} Agent
+                      </span>
+                    </div>
+                    <h3 className="text-sm font-bold text-slate-900">{item.name}</h3>
+                    <p className="text-[11px] font-semibold text-[#059669] mt-0.5">
+                      {subs > 0
+                        ? `Trusted by ${subs} active deployment${subs === 1 ? '' : 's'}`
+                        : 'New in the agent library'}
+                    </p>
+                    <p className="text-xs text-slate-600 mt-1.5 leading-relaxed line-clamp-3">{item.description}</p>
 
-          {/* Action 3: Accounts Payable */}
-          {activeSections.hasAp ? (
-            <div className="bg-white border border-[#E2E8F0] rounded-xl p-4 flex flex-col justify-between hover:border-slate-300 transition group">
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">Vendor Expenses</span>
-                  <DollarSign className="w-4 h-4 text-slate-700" />
+                    {item.capabilities && item.capabilities.length > 0 && (
+                      <ul className="mt-2.5 space-y-1">
+                        {item.capabilities.slice(0, 3).map((cap, cIdx) => (
+                          <li key={cIdx} className="text-[11px] text-slate-600 flex items-start gap-1.5">
+                            <Check className="w-3 h-3 text-[#059669] mt-0.5 shrink-0" />
+                            <span>{cap}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+
+                  <div className="pt-4 mt-3 border-t border-[#E2E8F0] space-y-2">
+                    <button
+                      onClick={() => handleShowcaseActivate(item.template_id, item.name)}
+                      disabled={isActivating}
+                      className="w-full flex items-center justify-center gap-1.5 bg-[#0284C7] hover:bg-[#0EA5E9] text-white text-xs font-semibold py-2 rounded-lg shadow-sm transition cursor-pointer disabled:opacity-50"
+                    >
+                      {isActivating ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Zap className="w-3.5 h-3.5" />}
+                      <span>{isActivating ? 'Activating...' : 'Start 14-Day Free Trial'}</span>
+                    </button>
+                    <button
+                      onClick={() => handleShowcaseSubscribe(item.template_id, item.name)}
+                      disabled={isCheckingOut}
+                      className="w-full flex items-center justify-center gap-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-[#E2E8F0] text-xs font-semibold py-2 rounded-lg transition cursor-pointer shadow-xs disabled:opacity-50"
+                    >
+                      {isCheckingOut ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <ArrowUpRight className="w-3.5 h-3.5" />}
+                      <span>{isCheckingOut ? 'Redirecting to Paystack...' : 'Subscribe (GHS 500/mo)'}</span>
+                    </button>
+                  </div>
                 </div>
-                <h3 className="text-sm font-bold text-slate-900">Accounts Payable</h3>
-                <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-                  Review vendor receipts, tax breakdowns, and draft bills.
-                </p>
-              </div>
-              <div className="pt-4 mt-2 border-t border-[#E2E8F0]">
-                <button
-                  onClick={() => navigateToClientSubTab('ap')}
-                  className="w-full flex items-center justify-center gap-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-[#E2E8F0] text-xs font-semibold py-2 rounded-lg transition cursor-pointer shadow-xs"
-                >
-                  <span>Review Vendor Bills</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="bg-slate-50/70 border border-dashed border-slate-300 rounded-xl p-4 flex flex-col justify-between hover:border-slate-400 transition group">
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">Vendor Expenses</span>
-                  <DollarSign className="w-4 h-4 text-slate-400" />
-                </div>
-                <h3 className="text-sm font-bold text-slate-700">Accounts Payable</h3>
-                <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-                  Not activated for this organization. Add an AP agent to ingest vendor bills and expense receipts.
-                </p>
-              </div>
-              <div className="pt-4 mt-2 border-t border-slate-200">
-                <button
-                  onClick={() => {
-                    setEditingPipeline(null);
-                    setWizardDefaultSection('AP');
-                    setIsWizardOpen(true);
-                  }}
-                  className="w-full flex items-center justify-center gap-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-xs font-semibold py-2 rounded-lg shadow-2xs transition cursor-pointer"
-                >
-                  <span>Add AP Agent</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* 7. Connected Infrastructure & Integration Status Strip */}

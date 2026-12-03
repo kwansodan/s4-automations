@@ -8,9 +8,11 @@ from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select, func, desc, or_
 
+from app.api.deps import get_optional_user, verify_org_access, verify_client_access
 from app.db.session import get_db_session
 from app.models.db_models import (
     Organization,
+    ClientOrganization,
     CustomerPaymentRecord,
     ApiKeyUsageLog,
     PlatformPricingConfig,
@@ -29,6 +31,8 @@ from app.utils.logging import get_logger
 
 logger = get_logger("billing_api")
 router = APIRouter(prefix="/billing", tags=["Admin Billing & Customer Subscriptions"])
+customer_router = APIRouter(prefix="/billing", tags=["Customer Subscription & Quota Self-Service"])
+public_router = APIRouter(prefix="/billing", tags=["Billing Webhooks"])
 
 
 # -------------------------------------------------------------------------
@@ -472,19 +476,21 @@ async def convert_trial_to_paid(
 # Customer Payments & Invoices Ledger
 # -------------------------------------------------------------------------
 
-@router.get("/payments", summary="List Customer Subscription Payments & Invoices")
+@customer_router.get("/payments", summary="List Customer Subscription Payments & Invoices")
 async def list_customer_payments(
     organization_id: Optional[str] = None,
     status_filter: Optional[str] = None,
     payment_type: Optional[str] = None,
     limit: int = Query(default=100, ge=1, le=500),
     db: Session = Depends(get_db_session),
+    user: Optional[Dict[str, Any]] = Depends(get_optional_user),
 ) -> Dict[str, Any]:
-    """Returns ledger of customer subscription and booster payments."""
+    """Returns ledger of customer subscription and booster payments scoped to authorized organization."""
+    effective_org = verify_org_access(user, organization_id) if user else organization_id
     query = select(CustomerPaymentRecord)
 
-    if organization_id:
-        query = query.where(CustomerPaymentRecord.organization_id == organization_id)
+    if effective_org:
+        query = query.where(CustomerPaymentRecord.organization_id == effective_org)
     if status_filter and status_filter != "ALL":
         query = query.where(CustomerPaymentRecord.payment_status == status_filter)
     if payment_type:
@@ -660,12 +666,21 @@ async def update_platform_pricing_config(
 # Customer Self-Service & Paystack Gateway Endpoints
 # -------------------------------------------------------------------------
 
-@router.get("/client-status/{client_or_org_id}", summary="Customer-Facing Subscription & Metering Status")
+@customer_router.get("/client-status/{client_or_org_id}", summary="Customer-Facing Subscription & Metering Status")
 async def get_client_billing_status(
     client_or_org_id: str,
     db: Session = Depends(get_db_session),
+    user: Optional[Dict[str, Any]] = Depends(get_optional_user),
 ) -> Dict[str, Any]:
     """Returns self-service quota status, active plan, remaining bills, and available booster options."""
+    if user and not user.get("is_platform_admin"):
+        # Verify caller belongs to this organization or owns this client workspace
+        org_direct = db.get(Organization, client_or_org_id)
+        if org_direct:
+            verify_org_access(user, org_direct.id)
+        else:
+            verify_client_access(db, user, client_or_org_id, allow_missing_for_platform_admin=False)
+
     quota = QuotaEnforcementService.get_quota_status(db, client_or_org_id)
 
     boosters = [
@@ -688,20 +703,26 @@ async def get_client_billing_status(
     }
 
 
-@router.post("/checkout-session", summary="Initialize Paystack Checkout Session")
+@customer_router.post("/checkout-session", summary="Initialize Paystack Checkout Session")
 async def create_checkout_session(
     payload: CheckoutSessionRequest,
     db: Session = Depends(get_db_session),
+    user: Optional[Dict[str, Any]] = Depends(get_optional_user),
 ) -> Dict[str, Any]:
     """Initializes a Paystack transaction for subscription renewal or booster pack purchase."""
-    # 1. Resolve Organization
+    # 1. Resolve Organization with tenant authorization
     org = None
     if payload.organization_id:
-        org = db.get(Organization, payload.organization_id)
+        eff_org = verify_org_access(user, payload.organization_id) if user else payload.organization_id
+        org = db.get(Organization, eff_org or payload.organization_id)
     if not org and payload.client_id:
-        client = db.get(ClientOrganization, payload.client_id)
-        if client and client.org_id:
-            org = db.get(Organization, client.org_id)
+        client = verify_client_access(db, user, payload.client_id, allow_missing_for_platform_admin=True) if user else db.get(ClientOrganization, payload.client_id)
+        if client and client.organization_id:
+            org = db.get(Organization, client.organization_id)
+    if not org and user and not user.get("is_platform_admin"):
+        active_org_id = verify_org_access(user, None)
+        if active_org_id:
+            org = db.get(Organization, active_org_id)
     if not org:
         org = db.exec(select(Organization)).first()
     if not org:
@@ -738,7 +759,7 @@ async def create_checkout_session(
     return res
 
 
-@router.post("/paystack-webhook", summary="Paystack Webhook Event Receiver")
+@public_router.post("/paystack-webhook", summary="Paystack Webhook Event Receiver")
 async def paystack_webhook(
     request: Request,
     db: Session = Depends(get_db_session),
@@ -769,7 +790,7 @@ async def paystack_webhook(
     return {"status": "ignored", "message": f"Event {event_type} ignored"}
 
 
-@router.get("/verify-checkout/{reference}", summary="Verify Paystack Checkout on Redirect")
+@customer_router.get("/verify-checkout/{reference}", summary="Verify Paystack Checkout on Redirect")
 async def verify_checkout_reference(
     reference: str,
     db: Session = Depends(get_db_session),

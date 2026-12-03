@@ -57,17 +57,16 @@ import {
   X,
   Check,
 } from 'lucide-react';
+import { SubscriberAccountingAppsPanel } from '../settings/SubscriberAccountingAppsPanel';
 
 export const ClientSettingsTab: React.FC = () => {
-  const { currentClient, deleteClient, refreshClients } = useClient();
-  const { addLog, catalog } = useAutomation();
+  const { currentClient, activeOrganization, deleteClient, refreshClients } = useClient();
+  const { addLog, navigateToClientSubTab } = useAutomation();
 
+  const [settingsScopeTab, setSettingsScopeTab] = useState<'client' | 'subscriber'>('client');
   const [isSavingConfig, setIsSavingConfig] = useState(false);
   const [configSaveSuccess, setConfigSaveSuccess] = useState(false);
   const [isDeletingOrg, setIsDeletingOrg] = useState(false);
-
-  const activePlatform = (currentClient.accounting_software || 'zoho_books') as 'zoho_books' | 'quickbooks_online' | 'xero' | 'odoo';
-  const platformMeta = ACCOUNTING_PLATFORMS.find((p) => p.id === activePlatform) || ACCOUNTING_PLATFORMS[0];
 
   // 1-Click OAuth State
   const [oauthStatus, setOauthStatus] = useState<AccountingOAuthStatusResponse | null>(null);
@@ -161,6 +160,7 @@ export const ClientSettingsTab: React.FC = () => {
     icon: '🏢',
     status: 'dev',
     description: '',
+    accounting_software: (currentClient.accounting_software || 'zoho_books') as string,
     source_type: 'google_drive',
     folder_id: '',
     source_email: '',
@@ -169,6 +169,14 @@ export const ClientSettingsTab: React.FC = () => {
     source_config: {} as any,
     custom_config: {} as any,
   });
+
+  const activePlatform = (clientConfig.accounting_software || currentClient.accounting_software || 'zoho_books') as
+    | 'zoho_books'
+    | 'quickbooks_online'
+    | 'xero'
+    | 'wave'
+    | 'sage_business_cloud';
+  const platformMeta = ACCOUNTING_PLATFORMS.find((p) => p.id === activePlatform) || ACCOUNTING_PLATFORMS[0];
 
   const loadOAuthStatus = async () => {
     setIsLoadingOAuth(true);
@@ -191,6 +199,7 @@ export const ClientSettingsTab: React.FC = () => {
         icon: cfg.icon || currentClient.icon || '🏢',
         status: cfg.status || currentClient.status,
         description: cfg.description || currentClient.desc || '',
+        accounting_software: cfg.accounting_software || currentClient.accounting_software || 'zoho_books',
         source_type: cfg.source_type || 'google_drive',
         folder_id: cfg.folder_id || '',
         source_email: cfg.source_email || `${currentClient.id}@inbound.service4gh.com`,
@@ -498,6 +507,7 @@ export const ClientSettingsTab: React.FC = () => {
 
     try {
       await saveClientConfig(currentClient.id, clientConfig);
+      await refreshClients();
       setConfigSaveSuccess(true);
       addLog('success', `Saved dedicated settings for ${clientConfig.name} (${currentClient.id}).`);
       setTimeout(() => setConfigSaveSuccess(false), 3500);
@@ -537,125 +547,101 @@ export const ClientSettingsTab: React.FC = () => {
     <div className="space-y-6 animate-in fade-in duration-200">
       
       {/* Header Toolbar */}
-      <div className="glass-panel rounded-2xl p-5 shadow-xl border border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <Settings2 className="w-5 h-5 text-sky-400" />
-            <h2 className="text-base font-bold text-white tracking-tight">
-              Organization Settings
-            </h2>
-            <span className="text-[10px] font-mono font-bold text-sky-400 bg-sky-950/80 border border-sky-500/30 px-2 py-0.5 rounded-full">
-              {currentClient.id}
-            </span>
+      <div className="glass-panel rounded-2xl p-5 shadow-xl border border-slate-800 flex flex-col gap-4">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <Settings2 className="w-5 h-5 text-sky-400" />
+              <h2 className="text-base font-bold text-white tracking-tight">
+                Settings &amp; Accounting Integrations
+              </h2>
+              <span className="text-[10px] font-mono font-bold text-sky-400 bg-sky-950/80 border border-sky-500/30 px-2 py-0.5 rounded-full">
+                {currentClient.name} ({currentClient.id})
+              </span>
+            </div>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Manage Client Organization policies and Subscriber-level cloud accounting app connections.
+            </p>
           </div>
-          <p className="text-xs text-slate-400 mt-0.5">
-            Manage integrations, storage connections, and organization preferences.
-          </p>
+
+          {configSaveSuccess && (
+            <span className="text-xs text-emerald-400 font-semibold flex items-center gap-1.5 bg-emerald-950/80 border border-emerald-500/30 px-3 py-1.5 rounded-xl">
+              <CheckCircle2 className="w-4 h-4" />
+              Settings saved successfully
+            </span>
+          )}
         </div>
 
-        {configSaveSuccess && (
-          <span className="text-xs text-emerald-400 font-semibold flex items-center gap-1.5 bg-emerald-950/80 border border-emerald-500/30 px-3 py-1.5 rounded-xl">
-            <CheckCircle2 className="w-4 h-4" />
-            Settings saved successfully
-          </span>
-        )}
+        {/* Top-Level Scope Tabs */}
+        <div className="flex items-center gap-1.5 p-1 rounded-xl bg-slate-950/80 border border-slate-800 w-full sm:w-fit">
+          <button
+            type="button"
+            onClick={() => setSettingsScopeTab('client')}
+            className={`flex-1 sm:flex-none flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition cursor-pointer ${
+              settingsScopeTab === 'client'
+                ? 'bg-sky-600 text-white shadow-sm'
+                : 'text-slate-400 hover:text-white hover:bg-slate-800'
+            }`}
+          >
+            <Sliders className="w-3.5 h-3.5" />
+            <span>Client Organization Settings ({currentClient.name})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSettingsScopeTab('subscriber')}
+            className={`flex-1 sm:flex-none flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition cursor-pointer ${
+              settingsScopeTab === 'subscriber'
+                ? 'bg-emerald-600 text-white shadow-sm'
+                : 'text-slate-400 hover:text-white hover:bg-slate-800'
+            }`}
+          >
+            <Building2 className="w-3.5 h-3.5" />
+            <span>Subscriber Accounting Apps ({activeOrganization?.name || 'Subscriber Organization'})</span>
+          </button>
+        </div>
       </div>
+
+      {/* TAB 2: Subscriber-Level Multi-Platform Accounting Apps Hub */}
+      {settingsScopeTab === 'subscriber' && (
+        <SubscriberAccountingAppsPanel
+          organizationId={activeOrganization?.id || currentClient.organization_id || 'service_4_limited'}
+          organizationName={activeOrganization?.name || 'Subscriber Organization'}
+          anchorClientId={currentClient.id}
+          addLog={addLog}
+        />
+      )}
+
+      {/* TAB 1: Client Organization Settings */}
+      {settingsScopeTab === 'client' && (
+        <>
+          {/* Compact Info Banner: Ingestion Channels moved to Agent Level */}
+          <div className="glass-panel rounded-xl px-4 py-3 border border-sky-500/25 bg-sky-950/20 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 text-xs text-slate-300">
+              <Cloud className="w-4 h-4 text-sky-400 shrink-0" />
+              <span>
+                <strong className="text-white">Agent-Level Ingestion Channels:</strong> Email, Telegram, Google Drive, OneDrive, and Bank Feed ingestion channels are configured individually per active Agent.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => navigateToClientSubTab('pipelines')}
+              className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold transition cursor-pointer shrink-0 flex items-center gap-1.5"
+            >
+              <span>Configure Channels in Agents Tab</span>
+              <ExternalLink className="w-3 h-3" />
+            </button>
+          </div>
 
       {/* Configuration Form */}
       <form onSubmit={handleSaveConfig} className="glass-panel rounded-2xl p-6 shadow-xl border border-slate-800 space-y-6">
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           
-          {/* Section 1: Ingestion Channel */}
-          <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-3">
-            <div className="flex items-center gap-2 text-sky-400 text-xs font-bold uppercase tracking-wider">
-              <Cloud className="w-4 h-4" />
-              <span>1. Ingestion Channel</span>
-            </div>
-
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-400 mb-1">Source Ingestion Method</label>
-              <select
-                value={clientConfig.source_type}
-                onChange={(e) => setClientConfig({ ...clientConfig, source_type: e.target.value })}
-                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-sky-500"
-              >
-                <option value="google_drive">Google Drive (Folder Polling)</option>
-                <option value="onedrive">Microsoft OneDrive / SharePoint</option>
-                <option value="email">Inbound Email Forwarding</option>
-                <option value="bank_feed">Automated Bank Feed / Statements</option>
-                <option value="manual">Manual Direct Upload</option>
-                <option value="webhook">REST API Webhook</option>
-              </select>
-            </div>
-
-            {clientConfig.source_type === 'google_drive' && (
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-400 mb-1">Google Drive Folder ID</label>
-                <input
-                  type="text"
-                  placeholder="e.g. 1a2b3c4d5e6f7g8h9"
-                  value={clientConfig.folder_id}
-                  onChange={(e) => setClientConfig({ ...clientConfig, folder_id: e.target.value })}
-                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-sky-500"
-                />
-              </div>
-            )}
-
-            {clientConfig.source_type === 'onedrive' && (
-              <>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-400 mb-1">
-                    SharePoint / OneDrive Folder URL
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="https://..."
-                    value={clientConfig.folder_id || clientConfig.source_config?.folder_path || ''}
-                    onChange={(e) =>
-                      setClientConfig({
-                        ...clientConfig,
-                        folder_id: e.target.value,
-                        source_config: { ...clientConfig.source_config, folder_path: e.target.value },
-                      })
-                    }
-                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-sky-500"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-400 mb-1">Azure Tenant ID</label>
-                  <input
-                    type="text"
-                    value={clientConfig.source_config?.tenant_id || ''}
-                    onChange={(e) =>
-                      setClientConfig({
-                        ...clientConfig,
-                        source_config: { ...clientConfig.source_config, tenant_id: e.target.value },
-                      })
-                    }
-                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-sky-500"
-                  />
-                </div>
-              </>
-            )}
-
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-400 mb-1">Dedicated Inbound Email</label>
-              <input
-                type="email"
-                placeholder="e.g. client@inbound.service4gh.com"
-                value={clientConfig.source_email}
-                onChange={(e) => setClientConfig({ ...clientConfig, source_email: e.target.value })}
-                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-sky-500"
-              />
-            </div>
-          </div>
-
-          {/* Section 2: Target Accounting Software & 1-Click OAuth */}
+          {/* Card 1: Assigned Accounting Platform & Entity */}
           <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-emerald-400 text-xs font-bold uppercase tracking-wider">
                 <Database className="w-4 h-4" />
-                <span>2. Accounting Platform ({platformMeta.name})</span>
+                <span>1. Assigned Accounting Platform</span>
               </div>
               {oauthStatus?.is_connected ? (
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-950 border border-emerald-500/40 text-emerald-300">
@@ -668,6 +654,35 @@ export const ClientSettingsTab: React.FC = () => {
                   <span>Not Connected</span>
                 </span>
               )}
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-400 mb-1">
+                Target Cloud Accounting Software for {currentClient.name}
+              </label>
+              <select
+                value={activePlatform}
+                onChange={(e) =>
+                  setClientConfig({
+                    ...clientConfig,
+                    accounting_software: e.target.value,
+                  })
+                }
+                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500 cursor-pointer"
+              >
+                <option value="zoho_books">Zoho Books</option>
+                <option value="quickbooks_online">QuickBooks Online</option>
+                <option value="xero">Xero</option>
+                <option value="wave">Wave Accounting</option>
+                <option value="sage_business_cloud">Sage Accounting</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => setSettingsScopeTab('subscriber')}
+                className="mt-1.5 text-[11px] font-semibold text-emerald-400 hover:text-emerald-300 underline cursor-pointer"
+              >
+                + Connect another accounting app in Subscriber Accounting Apps
+              </button>
             </div>
 
             {/* 1-Click OAuth Connection Card */}
@@ -784,7 +799,7 @@ export const ClientSettingsTab: React.FC = () => {
               ) : (
                 <div className="space-y-2.5">
                   <p className="text-xs text-slate-300">
-                    Connect this organization to their {platformMeta.name} account. No developer credentials required.
+                    Connect {currentClient.name} to their {platformMeta.name} account. You can also connect multiple accounting platforms at once in Subscriber Accounting Apps.
                   </p>
                   
                   <button
@@ -798,7 +813,7 @@ export const ClientSettingsTab: React.FC = () => {
                     <ExternalLink className="w-3.5 h-3.5 opacity-70" />
                   </button>
 
-                  {/* Zoho Authorized Redirect URI Helper Card */}
+                  {activePlatform === 'zoho_books' && (
                   <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-3 space-y-2 mt-2">
                     <div className="flex items-center justify-between">
                       <span className="text-[11px] font-semibold text-slate-300">Authorized Redirect URI:</span>
@@ -823,229 +838,14 @@ export const ClientSettingsTab: React.FC = () => {
                         className="flex-1 bg-slate-900 border border-slate-700 focus:border-sky-500 rounded px-2.5 py-1.5 font-mono text-[11px] text-emerald-400 focus:outline-none"
                         placeholder="https://autapi.service4gh.com/api/v1/oauth/zoho/callback"
                       />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          navigator.clipboard.writeText(detectedRedirectUri);
-                          setCopiedRedirectUri(true);
-                          setTimeout(() => setCopiedRedirectUri(false), 2000);
-                        }}
-                        className="flex items-center gap-1 text-[10px] text-sky-400 hover:text-sky-300 font-medium px-2 py-1.5 rounded bg-sky-950/50 border border-sky-800/40 hover:bg-sky-900/50 transition cursor-pointer shrink-0"
-                      >
-                        <Copy className="w-3 h-3" />
-                        <span>{copiedRedirectUri ? 'Copied!' : 'Copy URI'}</span>
-                      </button>
-                    </div>
-                    <div className="flex items-center gap-1.5 pt-0.5">
-                      <span className="text-[9px] text-slate-500">Quick presets:</span>
-                      <button
-                        type="button"
-                        onClick={() => setDetectedRedirectUri('https://autapi.service4gh.com/api/v1/oauth/zoho/callback')}
-                        className="text-[9px] font-mono text-slate-400 hover:text-white bg-slate-800 border border-slate-700 rounded px-1.5 py-0.5 cursor-pointer"
-                      >
-                        autapi.service4gh.com
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setDetectedRedirectUri('https://service4gh.com/api/v1/oauth/zoho/callback')}
-                        className="text-[9px] font-mono text-slate-400 hover:text-white bg-slate-800 border border-slate-700 rounded px-1.5 py-0.5 cursor-pointer"
-                      >
-                        service4gh.com
-                      </button>
                     </div>
                     <p className="text-[10px] text-slate-400 leading-relaxed">
-                      💡 <span className="text-slate-300 font-medium">Zoho Requirement:</span> If you see <span className="text-amber-300 font-semibold">"Invalid Redirect Uri"</span> in Zoho, ensure this exact URL is added to <span className="text-white font-medium">Authorized Redirect URIs</span> under your application in the <a href="https://api-console.zoho.com" target="_blank" rel="noreferrer" className="text-sky-400 underline hover:text-sky-300 font-medium">Zoho API Console</a>{appClientId ? ` (Client ID: ${appClientId})` : ''}.
+                      Ensure this exact URL is added to <span className="text-white font-medium">Authorized Redirect URIs</span> in the <a href="https://api-console.zoho.com" target="_blank" rel="noreferrer" className="text-sky-400 underline hover:text-sky-300 font-medium">Zoho API Console</a>{appClientId ? ` (Client ID: ${appClientId})` : ''}.
                     </p>
                   </div>
+                  )}
                 </div>
               )}
-            </div>
-
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-400 mb-1">Default General Ledger Account</label>
-              <input
-                type="text"
-                placeholder="e.g. 60020 - Operating Expenses"
-                value={clientConfig.custom_config?.default_account || ''}
-                onChange={(e) =>
-                  setClientConfig({
-                    ...clientConfig,
-                    custom_config: { ...clientConfig.custom_config, default_account: e.target.value },
-                  })
-                }
-                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
-              />
-            </div>
-
-            <div className="pt-2 border-t border-slate-800">
-              <label className="flex items-start gap-2.5 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={Boolean(clientConfig.custom_config?.include_line_item_description)}
-                  onChange={(e) =>
-                    setClientConfig({
-                      ...clientConfig,
-                      custom_config: {
-                        ...clientConfig.custom_config,
-                        include_line_item_description: e.target.checked,
-                      },
-                    })
-                  }
-                  className="mt-0.5 w-4 h-4 rounded border-slate-700 bg-slate-900 text-emerald-500 focus:ring-emerald-500 cursor-pointer"
-                />
-                <div>
-                  <span className="text-xs font-semibold text-slate-200 block">
-                    Include Line Item Descriptions on Invoices
-                  </span>
-                  <span className="text-[11px] text-slate-400 block mt-0.5">
-                    Automatically inject operational notes (pickups, deliveries, discrepancy quantities) into invoice line items. When unchecked (default), line item descriptions remain completely blank.
-                  </span>
-                </div>
-              </label>
-            </div>
-
-            {/* Invoice Date and Payment Terms Rules */}
-            <div className="pt-3 border-t border-slate-800 space-y-4">
-              <div>
-                <div className="flex items-center gap-1.5 text-xs font-bold text-slate-200">
-                  <Calendar className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Invoice Date &amp; Payment Terms Rules</span>
-                </div>
-                <p className="text-[11px] text-slate-400 mt-0.5">
-                  Set default accounting issue dates and due date calculations for draft customer invoices created in Zoho Books.
-                </p>
-              </div>
-
-              {/* Invoice Date Rule */}
-              <div className="space-y-2">
-                <label className="block text-[11px] font-semibold text-slate-400">
-                  Default Invoice Date Rule
-                </label>
-                <select
-                  value={
-                    clientConfig.custom_config?.invoice_date_rule?.toUpperCase() === 'FIRST_DAY_FOLLOWING_MONTH'
-                      ? 'FIRST_DAY_OF_NEXT_MONTH'
-                      : (clientConfig.custom_config?.invoice_date_rule?.toUpperCase() || 'LAST_DAY_OF_MONTH')
-                  }
-                  onChange={(e) =>
-                    setClientConfig({
-                      ...clientConfig,
-                      custom_config: {
-                        ...clientConfig.custom_config,
-                        invoice_date_rule: e.target.value as any,
-                      },
-                    })
-                  }
-                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500 cursor-pointer"
-                >
-                  <option value="LAST_DAY_OF_MONTH">Last day of billing month (Default, e.g. Aug 31)</option>
-                  <option value="FIRST_DAY_OF_NEXT_MONTH">First day of following month (e.g. Sep 1)</option>
-                  <option value="TODAY">Today (Date of invoice generation)</option>
-                  <option value="FIXED_DAY">Fixed day of month (e.g. 15th)</option>
-                </select>
-
-                {(clientConfig.custom_config?.invoice_date_rule?.toUpperCase() === 'FIXED_DAY') && (
-                  <div className="pl-3 border-l-2 border-emerald-500/40 space-y-1">
-                    <label className="block text-[10px] font-semibold text-slate-400">
-                      Fixed Day of Month (1 - 31)
-                    </label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={31}
-                      value={clientConfig.custom_config?.fixed_invoice_day ?? 1}
-                      onChange={(e) =>
-                        setClientConfig({
-                          ...clientConfig,
-                          custom_config: {
-                            ...clientConfig.custom_config,
-                            fixed_invoice_day: Math.min(Math.max(Number(e.target.value) || 1, 1), 31),
-                          },
-                        })
-                      }
-                      className="w-32 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono focus:outline-none focus:border-emerald-500"
-                    />
-                  </div>
-                )}
-              </div>
-
-              {/* Payment Terms / Due Date Rule */}
-              <div className="space-y-2">
-                <label className="block text-[11px] font-semibold text-slate-400">
-                  Payment Terms / Due Date Rule
-                </label>
-                <select
-                  value={
-                    clientConfig.custom_config?.payment_terms_rule?.toUpperCase() === 'CUSTOM_OFFSET'
-                      ? 'CUSTOM'
-                      : (clientConfig.custom_config?.payment_terms_rule?.toUpperCase() || 'NET_14')
-                  }
-                  onChange={(e) =>
-                    setClientConfig({
-                      ...clientConfig,
-                      custom_config: {
-                        ...clientConfig.custom_config,
-                        payment_terms_rule: e.target.value as any,
-                      },
-                    })
-                  }
-                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500 cursor-pointer"
-                >
-                  <option value="NET_0">Net 0 / Due on Receipt</option>
-                  <option value="NET_7">Net 7 (7 days from invoice date)</option>
-                  <option value="NET_14">Net 14 (Default, 14 days from invoice date)</option>
-                  <option value="NET_30">Net 30 (30 days from invoice date)</option>
-                  <option value="NET_60">Net 60 (60 days from invoice date)</option>
-                  <option value="CUSTOM">Custom Day Offset</option>
-                </select>
-
-                {(clientConfig.custom_config?.payment_terms_rule?.toUpperCase() === 'CUSTOM' ||
-                  clientConfig.custom_config?.payment_terms_rule?.toLowerCase() === 'custom_offset') && (
-                  <div className="pl-3 border-l-2 border-emerald-500/40 space-y-1">
-                    <label className="block text-[10px] font-semibold text-slate-400">
-                      Custom Due Days from Invoice Date
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={365}
-                      value={clientConfig.custom_config?.custom_due_days ?? 14}
-                      onChange={(e) =>
-                        setClientConfig({
-                          ...clientConfig,
-                          custom_config: {
-                            ...clientConfig.custom_config,
-                            custom_due_days: Math.max(Number(e.target.value) || 0, 0),
-                          },
-                        })
-                      }
-                      className="w-32 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono focus:outline-none focus:border-emerald-500"
-                    />
-                  </div>
-                )}
-              </div>
-
-              {/* Custom Terms Note Textarea */}
-              <div className="space-y-1">
-                <label className="block text-[11px] font-semibold text-slate-400">
-                  Custom Terms Note on Invoices
-                </label>
-                <textarea
-                  rows={2}
-                  placeholder="e.g. Payment due within 14 days of invoice date. Bank transfer to Account No: 1234567890."
-                  value={clientConfig.custom_config?.custom_terms_note || ''}
-                  onChange={(e) =>
-                    setClientConfig({
-                      ...clientConfig,
-                      custom_config: {
-                        ...clientConfig.custom_config,
-                        custom_terms_note: e.target.value,
-                      },
-                    })
-                  }
-                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500"
-                />
-              </div>
             </div>
 
             {/* Collapsible Advanced Manual App Keys */}
@@ -1115,11 +915,223 @@ export const ClientSettingsTab: React.FC = () => {
             </div>
           </div>
 
-          {/* Section 3: AI Vision & Policies */}
+          {/* Card 2: Client Accounting & Invoicing Policies */}
+          <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-4">
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-2 text-sky-400 text-xs font-bold uppercase tracking-wider">
+                  <Calendar className="w-4 h-4" />
+                  <span>2. Client Accounting &amp; Invoicing Policies</span>
+                </div>
+              </div>
+              <span className="inline-block text-[10px] font-bold px-2 py-0.5 rounded bg-sky-950 border border-sky-500/30 text-sky-300">
+                Client Organization Policy | Adopted by AR, AP &amp; GL Agents
+              </span>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-400 mb-1">
+                Default General Ledger Account
+              </label>
+              <input
+                type="text"
+                placeholder="e.g. 60020 - Operating Expenses"
+                value={clientConfig.custom_config?.default_account || ''}
+                onChange={(e) =>
+                  setClientConfig({
+                    ...clientConfig,
+                    custom_config: { ...clientConfig.custom_config, default_account: e.target.value },
+                  })
+                }
+                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-sky-500"
+              />
+              <p className="text-[10px] text-slate-500 mt-1">
+                Watched and complied with by AP, AR, and GL agents when posting expenses or invoices without an explicit COA override.
+              </p>
+            </div>
+
+            <div className="pt-2 border-t border-slate-800">
+              <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={Boolean(clientConfig.custom_config?.include_line_item_description)}
+                  onChange={(e) =>
+                    setClientConfig({
+                      ...clientConfig,
+                      custom_config: {
+                        ...clientConfig.custom_config,
+                        include_line_item_description: e.target.checked,
+                      },
+                    })
+                  }
+                  className="mt-0.5 w-4 h-4 rounded border-slate-700 bg-slate-900 text-sky-500 focus:ring-sky-500 cursor-pointer"
+                />
+                <div>
+                  <span className="text-xs font-semibold text-slate-200 block">
+                    Include Line Item Descriptions on Invoices &amp; Bills
+                  </span>
+                  <span className="text-[11px] text-slate-400 block mt-0.5">
+                    Adopted by AP, GL, and AR agents. Automatically injects operational line descriptions (pickups, deliveries, vendor item notes). When unchecked, line descriptions remain blank.
+                  </span>
+                </div>
+              </label>
+            </div>
+
+            {/* Invoice Date and Payment Terms Rules */}
+            <div className="pt-3 border-t border-slate-800 space-y-3">
+              <div>
+                <div className="flex items-center gap-1.5 text-xs font-bold text-slate-200">
+                  <Clock className="w-3.5 h-3.5 text-sky-400" />
+                  <span>Invoice Date &amp; Payment Terms Rules</span>
+                </div>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Adopted by AR and AP agents for default issue dates, due date offsets, and invoice/bill terms notes.
+                </p>
+              </div>
+
+              {/* Invoice Date Rule */}
+              <div className="space-y-2">
+                <label className="block text-[11px] font-semibold text-slate-400">
+                  Default Invoice Date Rule
+                </label>
+                <select
+                  value={
+                    clientConfig.custom_config?.invoice_date_rule?.toUpperCase() === 'FIRST_DAY_FOLLOWING_MONTH'
+                      ? 'FIRST_DAY_OF_NEXT_MONTH'
+                      : (clientConfig.custom_config?.invoice_date_rule?.toUpperCase() || 'LAST_DAY_OF_MONTH')
+                  }
+                  onChange={(e) =>
+                    setClientConfig({
+                      ...clientConfig,
+                      custom_config: {
+                        ...clientConfig.custom_config,
+                        invoice_date_rule: e.target.value as any,
+                      },
+                    })
+                  }
+                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-sky-500 cursor-pointer"
+                >
+                  <option value="LAST_DAY_OF_MONTH">Last day of billing month (Default, e.g. Aug 31)</option>
+                  <option value="FIRST_DAY_OF_NEXT_MONTH">First day of following month (e.g. Sep 1)</option>
+                  <option value="TODAY">Today (Date of invoice generation)</option>
+                  <option value="FIXED_DAY">Fixed day of month (e.g. 15th)</option>
+                </select>
+
+                {(clientConfig.custom_config?.invoice_date_rule?.toUpperCase() === 'FIXED_DAY') && (
+                  <div className="pl-3 border-l-2 border-sky-500/40 space-y-1">
+                    <label className="block text-[10px] font-semibold text-slate-400">
+                      Fixed Day of Month (1 - 31)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={31}
+                      value={clientConfig.custom_config?.fixed_invoice_day ?? 1}
+                      onChange={(e) =>
+                        setClientConfig({
+                          ...clientConfig,
+                          custom_config: {
+                            ...clientConfig.custom_config,
+                            fixed_invoice_day: Math.min(Math.max(Number(e.target.value) || 1, 1), 31),
+                          },
+                        })
+                      }
+                      className="w-32 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono focus:outline-none focus:border-sky-500"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* Payment Terms / Due Date Rule */}
+              <div className="space-y-2">
+                <label className="block text-[11px] font-semibold text-slate-400">
+                  Payment Terms / Due Date Rule
+                </label>
+                <select
+                  value={
+                    clientConfig.custom_config?.payment_terms_rule?.toUpperCase() === 'CUSTOM_OFFSET'
+                      ? 'CUSTOM'
+                      : (clientConfig.custom_config?.payment_terms_rule?.toUpperCase() || 'NET_14')
+                  }
+                  onChange={(e) =>
+                    setClientConfig({
+                      ...clientConfig,
+                      custom_config: {
+                        ...clientConfig.custom_config,
+                        payment_terms_rule: e.target.value as any,
+                      },
+                    })
+                  }
+                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-sky-500 cursor-pointer"
+                >
+                  <option value="NET_0">Net 0 / Due on Receipt</option>
+                  <option value="NET_7">Net 7 (7 days from invoice date)</option>
+                  <option value="NET_14">Net 14 (Default, 14 days from invoice date)</option>
+                  <option value="NET_30">Net 30 (30 days from invoice date)</option>
+                  <option value="NET_60">Net 60 (60 days from invoice date)</option>
+                  <option value="CUSTOM">Custom Day Offset</option>
+                </select>
+
+                {(clientConfig.custom_config?.payment_terms_rule?.toUpperCase() === 'CUSTOM' ||
+                  clientConfig.custom_config?.payment_terms_rule?.toLowerCase() === 'custom_offset') && (
+                  <div className="pl-3 border-l-2 border-sky-500/40 space-y-1">
+                    <label className="block text-[10px] font-semibold text-slate-400">
+                      Custom Due Days from Invoice Date
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={365}
+                      value={clientConfig.custom_config?.custom_due_days ?? 14}
+                      onChange={(e) =>
+                        setClientConfig({
+                          ...clientConfig,
+                          custom_config: {
+                            ...clientConfig.custom_config,
+                            custom_due_days: Math.max(Number(e.target.value) || 0, 0),
+                          },
+                        })
+                      }
+                      className="w-32 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono focus:outline-none focus:border-sky-500"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* Custom Terms Note Textarea */}
+              <div className="space-y-1">
+                <label className="block text-[11px] font-semibold text-slate-400">
+                  Custom Terms Note on Invoices
+                </label>
+                <textarea
+                  rows={2}
+                  placeholder="e.g. Payment due within 14 days of invoice date. Bank transfer to Account No: 1234567890."
+                  value={clientConfig.custom_config?.custom_terms_note || ''}
+                  onChange={(e) =>
+                    setClientConfig({
+                      ...clientConfig,
+                      custom_config: {
+                        ...clientConfig.custom_config,
+                        custom_terms_note: e.target.value,
+                      },
+                    })
+                  }
+                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-sky-500"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Card 3: Client Extraction & Compliance Policy */}
           <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-3">
-            <div className="flex items-center gap-2 text-amber-400 text-xs font-bold uppercase tracking-wider">
-              <Sparkles className="w-4 h-4" />
-              <span>3. Extraction &amp; Policy</span>
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 text-amber-400 text-xs font-bold uppercase tracking-wider">
+                <Sparkles className="w-4 h-4" />
+                <span>3. Client Extraction &amp; Compliance Policy</span>
+              </div>
+              <span className="inline-block text-[10px] font-bold px-2 py-0.5 rounded bg-amber-950 border border-amber-500/30 text-amber-300">
+                Client Organization Policy | Adopted by All Agents
+              </span>
             </div>
 
             <div>
@@ -1189,10 +1201,10 @@ export const ClientSettingsTab: React.FC = () => {
                 />
                 <div>
                   <span className="text-xs font-semibold text-slate-200 block">
-                    Auto-provision Missing Customers in Zoho Books (Opt-in Policy)
+                    Auto-provision Missing Customers in {platformMeta.name} (Opt-in Policy)
                   </span>
                   <span className="text-[11px] text-slate-400 block mt-0.5">
-                    When enabled, unmapped customer names on control slips will automatically spawn new customer contacts in Zoho Books. Recommended: Keep unchecked to require explicit mapping in the Customer Registry.
+                    When enabled, unmapped customer names on control slips will automatically spawn new customer contacts. Recommended: Keep unchecked to require explicit mapping in the Customer Registry.
                   </span>
                 </div>
               </label>
@@ -1220,11 +1232,16 @@ export const ClientSettingsTab: React.FC = () => {
           <div className="flex items-center gap-2.5">
             <Building2 className="w-5 h-5 text-emerald-400" />
             <div>
-              <h3 className="text-base font-bold text-white tracking-tight">
-                Customer Mapping Registry (First Line of Defence)
-              </h3>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="text-base font-bold text-white tracking-tight">
+                  Customer Mapping Registry (First Line of Defence)
+                </h3>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-sky-950 border border-sky-500/30 text-sky-300">
+                  Client Organization ({currentClient.name}) | AR Agents
+                </span>
+              </div>
               <p className="text-xs text-slate-400 mt-0.5">
-                Map handwritten slip names, hotel abbreviations, and delivery destinations to official Zoho Books Customer contacts.
+                Scoped strictly to {currentClient.name} for Accounts Receivable (AR) agents. Map handwritten slip names, hotel abbreviations, and delivery destinations to official {platformMeta.name} Customer contacts.
               </p>
             </div>
           </div>
@@ -1493,12 +1510,15 @@ export const ClientSettingsTab: React.FC = () => {
                 <h3 className="text-base font-bold text-white tracking-tight">
                   Approved Vendor Master &amp; Anti-Fraud Registry
                 </h3>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-sky-950 border border-sky-500/30 text-sky-300">
+                  Client Organization ({currentClient.name}) | AP Agents
+                </span>
                 <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-950 border border-emerald-500/30 text-emerald-300">
                   AP Shield Active
                 </span>
               </div>
               <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
-                Pulls verified vendors directly from your cloud accounting software. Keep bank account and MoMo details updated to protect your company from Business Email Compromise (BEC) payment diversion fraud.
+                Scoped strictly to {currentClient.name} for Accounts Payable (AP) agents. Pulls verified vendors directly from {platformMeta.name} and protects against Business Email Compromise (BEC) payment diversion fraud.
               </p>
             </div>
           </div>
@@ -1889,6 +1909,8 @@ export const ClientSettingsTab: React.FC = () => {
           </div>
         )}
       </div>
+        </>
+      )}
 
     </div>
   );

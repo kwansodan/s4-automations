@@ -162,6 +162,9 @@ export const ClientPipelinesTab: React.FC = () => {
   const [isLoadingLibrary, setIsLoadingLibrary] = useState<boolean>(false);
   const [librarySectionFilter, setLibrarySectionFilter] = useState<string>('ALL');
   const [isActivatingTemplateId, setIsActivatingTemplateId] = useState<string | null>(null);
+  const [agentsDirectoryTab, setAgentsDirectoryTab] = useState<'activated' | 'available'>(
+    () => (agents.length > 0 ? 'activated' : 'available')
+  );
 
   useEffect(() => {
     if (agents.length > 0 && (!selectedAgentId || !agents.some((a) => a.id === selectedAgentId))) {
@@ -347,6 +350,7 @@ export const ClientPipelinesTab: React.FC = () => {
       addLog('success', res.message || `Activated ${templateName} successfully!`);
       await refreshClients();
       await loadAvailableLibrary();
+      setAgentsDirectoryTab('activated');
     } catch (err: any) {
       addLog('error', `Failed to activate ${templateName}: ${err.message}`);
       reportError({
@@ -680,12 +684,44 @@ export const ClientPipelinesTab: React.FC = () => {
           ===================================================================== */}
       {subView === 'agents' && (
         <>
+          {/* Agents Directory Tabs: Activated | Available */}
+          <div className="flex items-center gap-1.5 p-1 rounded-xl bg-slate-950/70 border border-slate-800 w-full sm:w-fit">
+            <button
+              type="button"
+              onClick={() => setAgentsDirectoryTab('activated')}
+              className={`flex-1 sm:flex-none flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition cursor-pointer ${
+                agentsDirectoryTab === 'activated'
+                  ? 'bg-sky-600 text-white shadow-sm'
+                  : 'text-slate-400 hover:text-white hover:bg-slate-800'
+              }`}
+            >
+              <Bot className="w-3.5 h-3.5" />
+              <span>Activated Agents ({agents.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setAgentsDirectoryTab('available')}
+              className={`flex-1 sm:flex-none flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition cursor-pointer ${
+                agentsDirectoryTab === 'available'
+                  ? 'bg-sky-600 text-white shadow-sm'
+                  : 'text-slate-400 hover:text-white hover:bg-slate-800'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>
+                Available Agents ({availableLibrary.filter((i) => !i.is_active_for_client).length} available / {availableLibrary.length} total)
+              </span>
+            </button>
+          </div>
+
+          {agentsDirectoryTab === 'activated' && (
+            <>
           {/* Active Agents Section Header */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-3">
             <div>
               <h3 className="text-sm font-bold text-white flex items-center gap-2">
                 <Bot className="w-4 h-4 text-sky-400" />
-                <span>Active Accounting Agents ({agents.length})</span>
+                <span>Activated Accounting Agents ({agents.length})</span>
               </h3>
               <p className="text-xs text-slate-400 mt-0.5">
                 Agents actively monitoring, ingesting, and communicating on behalf of {currentClient.name}.
@@ -1059,21 +1095,34 @@ export const ClientPipelinesTab: React.FC = () => {
               <Bot className="w-9 h-9 text-slate-600 mx-auto" />
               <h3 className="text-sm font-bold text-white">No Accounting Agents Configured</h3>
               <p className="text-xs text-slate-400 max-w-md mx-auto">
-                No active accounting agents are currently configured for {currentClient.name}. Choose an agent from the library below to activate in 1 click, or configure a custom agent.
+                No active accounting agents are currently configured for {currentClient.name}. Browse the Available Agents tab to activate one in 1 click, or configure a custom agent.
               </p>
-              <button
-                type="button"
-                onClick={() => handleOpenNewPipeline()}
-                className="inline-flex items-center gap-2 bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold px-4 py-2 rounded-xl transition cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Configure Custom Agent</span>
-              </button>
+              <div className="flex items-center justify-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setAgentsDirectoryTab('available')}
+                  className="inline-flex items-center gap-2 bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold px-4 py-2 rounded-xl transition cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Browse Available Agents</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleOpenNewPipeline()}
+                  className="inline-flex items-center gap-2 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold px-4 py-2 rounded-xl border border-slate-700 transition cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Configure Custom Agent</span>
+                </button>
+              </div>
             </div>
+          )}
+            </>
           )}
 
           {/* Library of Available Accounting Agents */}
-          <div className="pt-6 space-y-4">
+          {agentsDirectoryTab === 'available' && (
+          <div className="space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
               <div>
                 <h3 className="text-sm font-bold text-white flex items-center gap-2">
@@ -1200,8 +1249,13 @@ export const ClientPipelinesTab: React.FC = () => {
                             )}
                           </div>
 
-                          <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                          <h4 className="text-sm font-bold text-white flex items-center gap-2 flex-wrap">
                             <span>{item.name}</span>
+                            {typeof item.subscriber_count === 'number' && item.subscriber_count > 0 && (
+                              <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded-full bg-sky-950/70 text-sky-300 border border-sky-500/30">
+                                {item.popularity_rank ? `#${item.popularity_rank} | ` : ''}{item.subscriber_count} subscriber{item.subscriber_count === 1 ? '' : 's'}
+                              </span>
+                            )}
                           </h4>
                           <p className="text-xs text-slate-400 mt-2 leading-relaxed">
                             {item.description}
@@ -1328,6 +1382,7 @@ export const ClientPipelinesTab: React.FC = () => {
               );
             })()}
           </div>
+          )}
         </>
       )}
 

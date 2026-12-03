@@ -58,7 +58,7 @@ def test_otp_verify_invalid_code():
 
 
 def test_platform_admin_password_login():
-    res = AuthService.login_with_password("cdanso@service4gh.com", "cairo1000")
+    res = AuthService.login_with_password("cdanso@service4gh.com", "test-master-password")
     assert res["success"] is True
     assert res["status"] == "AUTHENTICATED"
     assert "access_token" in res
@@ -78,9 +78,9 @@ def test_platform_admin_password_login_invalid():
     assert res["status"] == "INVALID_CREDENTIALS"
 
 
-def test_platform_admin_otp_master_bypass():
-    res = AuthService.verify_otp("cdanso@service4gh.com", "cairo1000")
-    assert res["success"] is True
-    assert res["status"] == "AUTHENTICATED"
-    assert res["user"]["is_platform_admin"] is True
+def test_platform_admin_otp_master_bypass_rejected():
+    """Verify that master passwords cannot bypass OTP verification."""
+    res = AuthService.verify_otp("cdanso@service4gh.com", "test-master-password")
+    assert res["success"] is False
+    assert res["status"] in ("NOT_FOUND", "INVALID_OTP")
 

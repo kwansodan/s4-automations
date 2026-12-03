@@ -51,7 +51,6 @@ export const ClientPortal: React.FC<{ onBackToAdmin?: () => void }> = ({ onBackT
   const [identifier, setIdentifier] = useState('');
   const [otpCode, setOtpCode] = useState('');
   const [otpSent, setOtpSent] = useState(false);
-  const [otpHint, setOtpHint] = useState<string | null>(null);
   const [isRequestingOtp, setIsRequestingOtp] = useState(false);
   const [isVerifyingOtp, setIsVerifyingOtp] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -148,9 +147,6 @@ export const ClientPortal: React.FC<{ onBackToAdmin?: () => void }> = ({ onBackT
         throw new Error(data.detail || data.message || 'Failed to request OTP');
       }
       setOtpSent(true);
-      if (data.dev_hint) {
-        setOtpHint(data.dev_hint);
-      }
     } catch (err: any) {
       setAuthError(err.message);
     } finally {
@@ -238,7 +234,6 @@ export const ClientPortal: React.FC<{ onBackToAdmin?: () => void }> = ({ onBackT
     localStorage.removeItem('s4_portal_client');
     setOtpSent(false);
     setOtpCode('');
-    setOtpHint(null);
   };
 
   const filteredTxs = transactions.filter((t) => {
@@ -398,11 +393,6 @@ export const ClientPortal: React.FC<{ onBackToAdmin?: () => void }> = ({ onBackT
                       />
                       <KeyRound className="w-4 h-4 text-slate-400 absolute right-3.5 top-4" />
                     </div>
-                    {otpHint && (
-                      <p className="text-[11px] text-[#0284C7] font-mono mt-2 bg-[#F0F9FF] border border-[#BAE6FD] p-2 rounded-lg text-center">
-                        {otpHint}
-                      </p>
-                    )}
                   </div>
 
                   <button

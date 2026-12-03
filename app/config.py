@@ -43,6 +43,16 @@ class Settings(BaseSettings):
     XERO_CLIENT_SECRET: Optional[str] = Field(default=None, description="Xero OAuth2 Client Secret")
     XERO_REDIRECT_URI: Optional[str] = Field(default=None, description="Xero OAuth2 Redirect URI")
 
+    # Wave Accounting OAuth / GraphQL API Credentials
+    WAVE_CLIENT_ID: Optional[str] = Field(default=None, description="Wave OAuth2 Client ID")
+    WAVE_CLIENT_SECRET: Optional[str] = Field(default=None, description="Wave OAuth2 Client Secret")
+    WAVE_REDIRECT_URI: Optional[str] = Field(default=None, description="Wave OAuth2 Redirect URI")
+
+    # Sage Business Cloud Accounting OAuth Credentials
+    SAGE_CLIENT_ID: Optional[str] = Field(default=None, description="Sage Business Cloud OAuth2 Client ID")
+    SAGE_CLIENT_SECRET: Optional[str] = Field(default=None, description="Sage Business Cloud OAuth2 Client Secret")
+    SAGE_REDIRECT_URI: Optional[str] = Field(default=None, description="Sage Business Cloud OAuth2 Redirect URI")
+
     # Google Workspace (Drive & Sheets)
     GOOGLE_SERVICE_ACCOUNT_EMAIL: str = Field(
         default="s4-vision-ingest@s4-automations.iam.gserviceaccount.com",
@@ -54,7 +64,10 @@ class Settings(BaseSettings):
 
     # Authentication & Email OTP
     AUTH_EMAIL: str = Field(default="cdanso@service4gh.com", description="Primary root admin email for S4 Automations")
-    ADMIN_MASTER_PASSWORD: str = Field(default="cairo1000", description="Master platform super-admin login password")
+    ADMIN_MASTER_PASSWORD: Optional[str] = Field(
+        default=None,
+        description="Optional master platform super-admin login password loaded strictly from private environment",
+    )
     PLATFORM_ADMIN_EMAILS: str = Field(
         default="cdanso@service4gh.com",
         description="Comma-separated list of emails granted Platform Super-Admin privileges",

@@ -933,6 +933,31 @@ async def list_available_agents_for_client(
     active_sections = {str(a.get("section") or "").upper(): a for a in active_agents}
     active_template_ids = {str(a.get("template_id") or ""): a for a in active_agents if a.get("template_id")}
 
+    # Compute platform-wide subscription/activation counts across all deployed client agents
+    deployed_agents = db.exec(
+        select(AccountingAgent).where(AccountingAgent.is_stock_template == False)
+    ).all()
+    template_sub_counts: Dict[str, int] = {}
+    section_sub_counts: Dict[str, int] = {}
+    for dep in deployed_agents:
+        if dep.is_active is False:
+            continue
+        dep_tid = (dep.template_id or "").strip().lower()
+        dep_sec = (dep.section or "").strip().upper()
+        if dep_tid:
+            template_sub_counts[dep_tid] = template_sub_counts.get(dep_tid, 0) + 1
+        if dep_sec:
+            section_sub_counts[dep_sec] = section_sub_counts.get(dep_sec, 0) + 1
+
+    # Deterministic adoption priority tie-breaker when counts are equal
+    DEFAULT_PRIORITY_ORDER = {
+        "f-ap": 1,
+        "ar": 2,
+        "bank-recon": 3,
+        "gl-accountant": 4,
+        "financial-reporting": 5,
+    }
+
     # Fetch stock templates from AccountingAgent table or STOCK_AGENT_TEMPLATES fallback
     db_templates = db.exec(
         select(AccountingAgent).where(AccountingAgent.is_stock_template == True)
@@ -957,9 +982,14 @@ async def list_available_agents_for_client(
                 if k not in item or not item[k]:
                     item[k] = v
 
+        sub_count = max(
+            template_sub_counts.get(t_id.lower(), 0),
+            section_sub_counts.get(sec, 0),
+        )
         item["template_id"] = t_id
         item["is_active_for_client"] = is_active
         item["active_agent_id"] = active_match.get("id") if active_match else None
+        item["subscriber_count"] = sub_count
         templates_to_return.append(item)
 
     for st in STOCK_AGENT_TEMPLATES:
@@ -968,17 +998,38 @@ async def list_available_agents_for_client(
             seen_template_ids.add(t_id)
             sec = st.get("section", "").upper()
             active_match = active_template_ids.get(t_id) or active_sections.get(sec)
+            sub_count = max(
+                template_sub_counts.get(t_id.lower(), 0),
+                section_sub_counts.get(sec, 0),
+            )
             templates_to_return.append({
                 **st,
                 "is_stock_template": True,
                 "is_active_for_client": active_match is not None,
                 "active_agent_id": active_match.get("id") if active_match else None,
+                "subscriber_count": sub_count,
             })
+
+    # Rank templates by real subscriber count descending, breaking ties by core adoption order
+    templates_to_return.sort(
+        key=lambda x: (
+            -(x.get("subscriber_count") or 0),
+            DEFAULT_PRIORITY_ORDER.get(str(x.get("template_id") or "").lower(), 99),
+            str(x.get("name") or ""),
+        )
+    )
+    for idx, tpl in enumerate(templates_to_return, start=1):
+        tpl["popularity_rank"] = idx
+
+    top_recommended_unsubscribed = [
+        tpl for tpl in templates_to_return if not tpl.get("is_active_for_client")
+    ][:3]
 
     return {
         "client_id": client_id,
         "total_available": len(templates_to_return),
         "available_agents": templates_to_return,
+        "top_recommended_unsubscribed": top_recommended_unsubscribed,
     }
 
 

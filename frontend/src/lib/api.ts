@@ -1001,11 +1001,16 @@ export async function fetchItemCatalog(clientId?: string, orgId?: string): Promi
   return [];
 }
 
-export async function fetchClientCatalog(clientId?: string, orgId?: string): Promise<{ items: CatalogItem[]; contacts: any[] }> {
+export async function fetchClientCatalog(
+  clientId?: string,
+  orgId?: string,
+  forceRefresh: boolean = false
+): Promise<{ items: CatalogItem[]; contacts: any[] }> {
   try {
     const params = new URLSearchParams();
     if (clientId) params.append('client_id', clientId);
     if (orgId) params.append('organization_id', orgId);
+    if (forceRefresh) params.append('force_refresh', 'true');
     const qStr = params.toString() ? `?${params.toString()}` : '';
     const res = await resilientFetch(`/api/v1/catalog${qStr}`, {
       headers: getAuthHeaders(),
@@ -1623,7 +1628,12 @@ export async function followupInformationRequest(payload: {
 // 1-Click Multi-Tenant OAuth2 Connection Engine (Zoho, QuickBooks, Xero)
 // ---------------------------------------------------------------------------
 
-export type SupportedAccountingPlatform = 'zoho_books' | 'quickbooks_online' | 'xero';
+export type SupportedAccountingPlatform =
+  | 'zoho_books'
+  | 'quickbooks_online'
+  | 'xero'
+  | 'wave'
+  | 'sage_business_cloud';
 
 export interface AccountingOAuthAuthorizeUrlResponse {
   platform: string;
@@ -1633,6 +1643,7 @@ export interface AccountingOAuthAuthorizeUrlResponse {
   app_client_id?: string;
   accounts_url?: string;
   recommended_redirect_uris?: string[];
+  supports_direct_token?: boolean;
 }
 
 export interface ZohoOrganizationOption {
@@ -1659,7 +1670,58 @@ export type ZohoOAuthStatusResponse = AccountingOAuthStatusResponse;
 function normalizePlatformPrefix(platform: string): string {
   if (platform.includes('quickbooks')) return 'quickbooks';
   if (platform.includes('xero')) return 'xero';
+  if (platform.includes('wave')) return 'wave';
+  if (platform.includes('sage')) return 'sage';
   return 'zoho';
+}
+
+export async function fetchOrganizationAccountingConnections(
+  orgId: string
+): Promise<import('../types/client').OrganizationAccountingConnectionsResponse> {
+  const res = await resilientFetch(`/api/v1/oauth/organization/${encodeURIComponent(orgId)}/connections`, {
+    headers: getAuthHeaders(),
+  });
+  return handleResponse(res, `Fetch accounting connections for ${orgId}`);
+}
+
+export async function connectOrganizationAccountingPlatform(
+  orgId: string,
+  platform: string,
+  payload: {
+    business_id?: string;
+    business_name?: string;
+    access_token?: string;
+    refresh_token?: string;
+    api_region?: string;
+    client_id?: string;
+  }
+): Promise<{ success: boolean; message: string; connection: import('../types/client').AccountingConnectionEntry }> {
+  const res = await resilientFetch(
+    `/api/v1/oauth/organization/${encodeURIComponent(orgId)}/connections/${encodeURIComponent(platform)}`,
+    {
+      method: 'POST',
+      headers: {
+        ...getAuthHeaders(),
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+    }
+  );
+  return handleResponse(res, `Connect ${platform} for ${orgId}`);
+}
+
+export async function disconnectOrganizationAccountingPlatform(
+  orgId: string,
+  platform: string
+): Promise<{ success: boolean; message: string }> {
+  const res = await resilientFetch(
+    `/api/v1/oauth/organization/${encodeURIComponent(orgId)}/connections/${encodeURIComponent(platform)}`,
+    {
+      method: 'DELETE',
+      headers: getAuthHeaders(),
+    }
+  );
+  return handleResponse(res, `Disconnect ${platform} from ${orgId}`);
 }
 
 export async function getAccountingOAuthAuthorizeUrl(
@@ -4225,6 +4287,7 @@ export async function fetchAvailableClientAgents(clientId: string): Promise<{
   client_id: string;
   total_available: number;
   available_agents: AvailableStockAgentItem[];
+  top_recommended_unsubscribed?: AvailableStockAgentItem[];
 }> {
   const res = await resilientFetch(`/api/v1/clients/${clientId}/available-agents`, {
     headers: getAuthHeaders(),

@@ -13,6 +13,8 @@ from app.models.schemas import (
 
 # Enable mock mode globally during tests
 settings.MOCK_MODE = True
+settings.ENVIRONMENT = "test"
+settings.ADMIN_MASTER_PASSWORD = "test-master-password"
 
 
 @pytest.fixture(autouse=True, scope="session")

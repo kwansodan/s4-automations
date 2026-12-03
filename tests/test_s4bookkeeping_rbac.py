@@ -93,7 +93,7 @@ def test_s4bookkeeping_seeded_as_org_admin_for_service4_limited():
 def test_s4bookkeeping_auth_token_profile():
     """Verify token generation assigns role=ADMIN, is_platform_admin=False, and is_org_admin=True."""
     # Authenticate with master password
-    login_res = AuthService.login_with_password("s4bookkeeping@service4gh.com", "cairo1000")
+    login_res = AuthService.login_with_password("s4bookkeeping@service4gh.com", "test-master-password")
     assert login_res["success"] is True
     assert login_res["status"] == "AUTHENTICATED"
     assert "access_token" in login_res
@@ -119,7 +119,7 @@ def test_s4bookkeeping_rejected_from_platform_admin_endpoints():
     saved_overrides = dict(app.dependency_overrides)
     app.dependency_overrides.clear()
     try:
-        login_res = AuthService.login_with_password("s4bookkeeping@service4gh.com", "cairo1000")
+        login_res = AuthService.login_with_password("s4bookkeeping@service4gh.com", "test-master-password")
         assert login_res["success"] is True
         token = login_res["access_token"]
         headers = {"Authorization": f"Bearer {token}"}
@@ -150,7 +150,7 @@ def test_s4bookkeeping_can_access_service4_limited_subclients():
     saved_overrides = dict(app.dependency_overrides)
     app.dependency_overrides.clear()
     try:
-        login_res = AuthService.login_with_password("s4bookkeeping@service4gh.com", "cairo1000")
+        login_res = AuthService.login_with_password("s4bookkeeping@service4gh.com", "test-master-password")
         assert login_res["success"] is True
         token = login_res["access_token"]
         headers = {"Authorization": f"Bearer {token}"}

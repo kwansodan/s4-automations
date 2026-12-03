@@ -308,11 +308,21 @@ async def create_tenant_organization(
 ) -> Dict[str, Any]:
     """Creates a new Accounting Firm or Individual Business tenant with billing quota, optional trial window, and primary admin membership."""
     slug = _slugify_org_id(payload.name, payload.id)
+    normalized_name = payload.name.strip().lower()
     existing = db.exec(select(Organization).where(Organization.id == slug)).first()
     if existing:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Organization '{slug}' already exists.",
+        )
+
+    existing_by_name = db.exec(
+        select(Organization).where(func.lower(func.trim(Organization.name)) == normalized_name)
+    ).first()
+    if existing_by_name:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"An organization named '{existing_by_name.name}' already exists (ID: '{existing_by_name.id}'). Only one record is allowed per accounting firm or organization.",
         )
 
     now = get_utc_now()

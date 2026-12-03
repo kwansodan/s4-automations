@@ -14,61 +14,59 @@ _catalog_cache: Dict[str, Dict[str, Any]] = {}
 _catalog_cache_time: Dict[str, float] = {}
 
 
-@router.get("", summary="Get Zoho Contacts and Item Catalog")
+@router.get("", summary="Get Client-Scoped Item Catalog and Contacts")
 async def get_zoho_catalog(
     client_id: Optional[str] = None,
     organization_id: Optional[str] = None,
+    force_refresh: bool = False,
 ) -> Dict[str, Any]:
-    """Returns active Zoho contacts and item catalog scoped strictly to the client workspace."""
-    cache_key = f"{client_id or 'all'}:{organization_id or 'default'}"
+    """Returns active item catalog and contacts scoped strictly to the specified ClientOrganization."""
+    # Strict client-level isolation: never leak another client's or subscriber's global items
+    if not client_id:
+        return {
+            "organization_id": organization_id,
+            "client_id": None,
+            "contacts_count": 0,
+            "items_count": 0,
+            "contacts": [],
+            "items": [],
+        }
+
+    cache_key = f"{client_id}:{organization_id or 'default'}"
     now = time.time()
-    if cache_key in _catalog_cache and (now - _catalog_cache_time.get(cache_key, 0.0) < 600):
+    if not force_refresh and cache_key in _catalog_cache and (now - _catalog_cache_time.get(cache_key, 0.0) < 600):
         return _catalog_cache[cache_key]
 
     client_obj = None
     client_name = None
-    client_industry = ""
 
-    if client_id:
-        try:
-            from sqlmodel import Session, select
-            from app.db.session import get_engine
-            from app.models.db_models import ClientOrganization
-            with Session(get_engine()) as session:
-                client_obj = session.exec(
-                    select(ClientOrganization).where(
-                        (ClientOrganization.id == client_id) | (ClientOrganization.name == client_id)
-                    )
-                ).first()
-                if client_obj:
-                    client_name = client_obj.name
-                    client_industry = (client_obj.industry or "").lower()
-        except Exception as e:
-            logger.debug(f"Could not load client organization '{client_id}': {e}")
+    try:
+        from sqlmodel import Session, select
+        from app.db.session import get_engine
+        from app.models.db_models import ClientOrganization
+        with Session(get_engine()) as session:
+            client_obj = session.exec(
+                select(ClientOrganization).where(
+                    (ClientOrganization.id == client_id) | (ClientOrganization.name == client_id)
+                )
+            ).first()
+            if client_obj:
+                client_name = client_obj.name
+    except Exception as e:
+        logger.debug(f"Could not load client organization '{client_id}': {e}")
 
-    # Determine is_laundry_client
-    is_laundry = False
-    if client_obj:
-        if client_obj.id in ["anr_group", "anr"] or "laundry" in client_industry or "linen" in client_industry:
-            is_laundry = True
-    elif not client_id and not organization_id:
-        is_laundry = True  # Legacy default for root playground
-
-    # Initialize client-scoped Zoho service
+    # Initialize client-scoped accounting service
     contacts = []
     items = []
     effective_org = organization_id
 
-    if client_id:
-        try:
-            zoho = ZohoBooksService.from_client_id(client_id)
-            if effective_org:
-                zoho.org_id = effective_org
-            elif client_obj and client_obj.zoho_org_id and client_obj.zoho_org_id != "782910482":
-                zoho.org_id = client_obj.zoho_org_id
-        except Exception:
-            zoho = ZohoBooksService(org_id=effective_org)
-    else:
+    try:
+        zoho = ZohoBooksService.from_client_id(client_id)
+        if effective_org:
+            zoho.org_id = effective_org
+        elif client_obj and client_obj.zoho_org_id and client_obj.zoho_org_id != "782910482":
+            zoho.org_id = client_obj.zoho_org_id
+    except Exception:
         zoho = ZohoBooksService(org_id=effective_org)
 
     try:
@@ -76,41 +74,26 @@ async def get_zoho_catalog(
             contacts = await zoho.fetch_active_contacts()
             items = await zoho.fetch_item_catalog()
     except Exception as e:
-        logger.warning(f"Failed to fetch live Zoho catalog for '{client_id or effective_org}' ({e}). Falling back to scoped catalog.")
+        logger.warning(f"Failed to fetch live catalog for client '{client_id}' ({e}). Falling back to client-scoped items.")
 
-    # If items are empty, populate strictly from THIS client's staged transactions
+    # If live ERP items are empty, populate strictly from THIS client's staged transactions
     if not items:
         item_map: Dict[str, Dict[str, Any]] = {}
         try:
             from sqlmodel import Session, text
             from app.db.session import get_engine
             with Session(get_engine()) as session:
-                if client_id:
-                    rows = session.exec(
-                        text("""
-                            SELECT item_or_description, AVG(rate_or_price) as avg_rate
-                            FROM staged_transactions
-                            WHERE (client_id = :cid OR client_id = :cname)
-                              AND item_or_description IS NOT NULL 
-                              AND TRIM(item_or_description) != ''
-                            GROUP BY item_or_description
-                        """),
-                        {"cid": client_id, "cname": client_name or client_id}
-                    ).all()
-                elif is_laundry:
-                    # Only fallback to laundry staged transactions if this is the default legacy laundry sandbox
-                    rows = session.exec(
-                        text("""
-                            SELECT item_or_description, AVG(rate_or_price) as avg_rate
-                            FROM staged_transactions
-                            WHERE (client_id = 'anr_group' OR client_id = 'anr')
-                              AND item_or_description IS NOT NULL 
-                              AND TRIM(item_or_description) != ''
-                            GROUP BY item_or_description
-                        """)
-                    ).all()
-                else:
-                    rows = []
+                rows = session.exec(
+                    text("""
+                        SELECT item_or_description, AVG(rate_or_price) as avg_rate
+                        FROM staged_transactions
+                        WHERE (client_id = :cid OR client_id = :cname)
+                          AND item_or_description IS NOT NULL
+                          AND TRIM(item_or_description) != ''
+                        GROUP BY item_or_description
+                    """),
+                    {"cid": client_id, "cname": client_name or client_id}
+                ).all()
 
                 for r in rows:
                     name = str(r[0]).strip()

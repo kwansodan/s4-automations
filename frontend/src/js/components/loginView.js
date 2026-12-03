@@ -13,7 +13,6 @@ let errorMessage = '';
 let successMessage = '';
 let countdownSeconds = 600;
 let countdownTimer = null;
-let devOtpHint = '';
 
 function startCountdown() {
   if (countdownTimer) clearInterval(countdownTimer);
@@ -134,18 +133,6 @@ export function renderLoginView(container) {
                 />
               </div>
 
-              ${
-                devOtpHint
-                  ? `
-                <div style="margin-top: 0.75rem; text-align: center;">
-                  <button type="button" class="btn btn-outline btn-sm" id="btnAutoFillDevOtp" style="font-size: 0.75rem; padding: 0.2rem 0.6rem;">
-                    <span>⚡</span> Auto-fill: <strong>${devOtpHint}</strong>
-                  </button>
-                </div>
-              `
-                  : ''
-              }
-
               <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 0.85rem; font-size: 0.8rem; color: var(--text-muted);">
                 <span>Expires in: <strong id="otpCountdownText" style="color: var(--warning);">${timerDisplay}</strong></span>
                 <button type="button" id="btnResendOtp" style="background: none; border: none; color: var(--primary); cursor: pointer; text-decoration: underline; font-size: 0.8rem;">
@@ -192,12 +179,6 @@ export function renderLoginView(container) {
         isLoading = false;
         currentStep = 'verify';
         successMessage = res.message || `Verification code sent to ${userEmail}`;
-        if (res.dev_hint) {
-          const match = res.dev_hint.match(/\d{6}/);
-          devOtpHint = match ? match[0] : '';
-        } else {
-          devOtpHint = '';
-        }
         startCountdown();
         renderLoginView(container);
       } catch (err) {
@@ -224,19 +205,6 @@ export function renderLoginView(container) {
       });
     }
 
-    // Auto-fill dev hint button
-    const btnAutoFill = container.querySelector('#btnAutoFillDevOtp');
-    if (btnAutoFill && devOtpHint) {
-      btnAutoFill.addEventListener('click', () => {
-        enteredOtp = devOtpHint;
-        const inp = container.querySelector('#inputOtpCode');
-        if (inp) {
-          inp.value = devOtpHint;
-          formVerify.dispatchEvent(new Event('submit'));
-        }
-      });
-    }
-
     // Resend OTP
     const btnResend = container.querySelector('#btnResendOtp');
     if (btnResend) {
@@ -248,10 +216,6 @@ export function renderLoginView(container) {
           const res = await requestOtp(userEmail);
           isLoading = false;
           successMessage = 'A fresh 6-digit code has been sent.';
-          if (res.dev_hint) {
-            const match = res.dev_hint.match(/\d{6}/);
-            devOtpHint = match ? match[0] : '';
-          }
           startCountdown();
           renderLoginView(container);
         } catch (err) {

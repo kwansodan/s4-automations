@@ -218,14 +218,15 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 
     logger.error(f"🚨 Unhandled 500 Exception on {request.method} {request.url.path} [{error_type}]: {error_msg}\n{tb_str}")
 
+    is_dev = settings.ENVIRONMENT.lower() in ("development", "test")
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         content={
             "error": True,
-            "error_type": error_type,
-            "message": f"{error_type}: {error_msg}",
-            "detail": error_msg,
-            "traceback": tb_str,
+            "error_type": error_type if is_dev else "InternalServerError",
+            "message": f"{error_type}: {error_msg}" if is_dev else "An internal server error occurred.",
+            "detail": error_msg if is_dev else "Please contact system administrator.",
+            "traceback": tb_str if is_dev else None,
             "path": request.url.path,
             "method": request.method,
         },

@@ -128,6 +128,7 @@ def run_schema_migrations(active_engine: Engine):
         ("organizations", "custom_portal_subdomain", "VARCHAR"),
         ("organizations", "storage_strategy", "VARCHAR DEFAULT 'platform_managed'"),
         ("organizations", "storage_credentials", f"{json_type} DEFAULT '{{}}'"),
+        ("organizations", "accounting_connections", f"{json_type} DEFAULT '{{}}'"),
 
         # clients table
         ("clients", "organization_id", "VARCHAR DEFAULT 's4_advisory'"),
@@ -261,7 +262,7 @@ def run_schema_migrations(active_engine: Engine):
             # Step 6: Hard RBAC enforcement - purge s4bookkeeping from platform_admin_users table
             try:
                 conn.execute(text("DELETE FROM platform_admin_users WHERE LOWER(email) = 's4bookkeeping@service4gh.com'"))
-                conn.execute(text("UPDATE firm_team_members SET role = 'ADMIN', organization_id = 'service_4_limited_company' WHERE LOWER(email) = 's4bookkeeping@service4gh.com'"))
+                conn.execute(text("UPDATE firm_team_members SET role = 'ADMIN' WHERE LOWER(email) = 's4bookkeeping@service4gh.com'"))
                 conn.execute(text("UPDATE user_organization_memberships SET role = 'ADMIN' WHERE LOWER(user_email) = 's4bookkeeping@service4gh.com' AND organization_id IN ('service_4_limited_company', 'service_4_limited')"))
                 conn.commit()
             except Exception:
@@ -479,6 +480,18 @@ def init_db():
                     session.delete(lm)
                 session.commit()
                 logger.info("Cleaned up legacy 's4_advisory' placeholder organization.")
+
+            # Deduplicate any accounting firms sharing the same normalized name
+            # (e.g. consolidating duplicate 'service_4_limited' and 'service_4_limited_company' records)
+            dedup_report = deduplicate_organizations(session)
+            if dedup_report.get("merged_count", 0) > 0:
+                logger.info(f"Deduplicated {dedup_report['merged_count']} duplicate organization record(s): {dedup_report['merges']}")
+                refreshed_s4 = session.get(Organization, "service_4_limited") or session.exec(
+                    select(Organization).where(Organization.name == "Service 4 Limited Company")
+                ).first()
+                if refreshed_s4:
+                    s4_limited_org = refreshed_s4
+                    s4_org_id = refreshed_s4.id
 
             # 3. Ensure cdanso@service4gh.com has primary OWNER membership in Service 4 Limited Company
             s4_mem = session.exec(
@@ -989,6 +1002,172 @@ def seed_and_sync_accounting_agents(session: Session):
     except Exception as err:
         logger.warning(f"Notice during seed_and_sync_accounting_agents: {err}")
 
+
+
+def deduplicate_organizations(session: Session) -> dict:
+    """
+    Consolidates duplicate Organization records (especially Accounting Firms sharing
+    the same normalized name, such as duplicate 'Service 4 Limited Company' rows
+    'service_4_limited' and 'service_4_limited_company') into a single canonical
+    survivor record while re-linking all child references safely.
+    """
+    from app.models.db_models import (
+        Organization,
+        ClientOrganization,
+        UserOrganizationMembership,
+        FirmTeamMember,
+        CustomerPaymentRecord,
+        ApiKeyUsageLog,
+        AccountingAgent,
+    )
+
+    orgs = session.exec(select(Organization)).all()
+    if len(orgs) <= 1:
+        return {"merged_count": 0, "merges": []}
+
+    def _canonical_name_key(org: Organization) -> str:
+        raw = " ".join((org.name or org.id or "").strip().lower().split())
+        if raw in ("service 4 limited", "service 4 limited company", "service 4 ltd", "service 4 limited co"):
+            return "service 4 limited company"
+        return raw
+
+    grouped: dict = {}
+    for o in orgs:
+        key = _canonical_name_key(o)
+        if not key:
+            continue
+        grouped.setdefault(key, []).append(o)
+
+    all_clients = session.exec(select(ClientOrganization)).all()
+    client_counts: dict = {}
+    for c in all_clients:
+        oid = c.organization_id or ""
+        client_counts[oid] = client_counts.get(oid, 0) + 1
+
+    merges = []
+    merged_count = 0
+
+    for key, group in grouped.items():
+        if len(group) <= 1:
+            continue
+
+        # Choose single canonical survivor:
+        # 1) Prefer 'service_4_limited' for Service 4 Limited Company
+        # 2) Otherwise prefer highest number of linked clients
+        # 3) Break ties by earliest created_at and shortest id
+        def _rank(o: Organization):
+            is_canonical_s4 = 1 if (key == "service 4 limited company" and o.id == "service_4_limited") else 0
+            c_count = client_counts.get(o.id, 0)
+            created_ts = o.created_at.timestamp() if o.created_at else 0.0
+            return (-is_canonical_s4, -c_count, created_ts, len(o.id), o.id)
+
+        ordered = sorted(group, key=_rank)
+        survivor = ordered[0]
+        duplicates = ordered[1:]
+
+        for dup in duplicates:
+            dup_id = dup.id
+            surv_id = survivor.id
+
+            # Merge non-destructive metadata into survivor
+            if dup.topup_document_balance and dup.topup_document_balance > 0:
+                survivor.topup_document_balance = (survivor.topup_document_balance or 0) + dup.topup_document_balance
+            if dup.monthly_document_allowance and dup.monthly_document_allowance > (survivor.monthly_document_allowance or 0):
+                survivor.monthly_document_allowance = dup.monthly_document_allowance
+            if dup.accounting_connections:
+                merged_conns = dict(survivor.accounting_connections or {})
+                for p_key, p_val in dup.accounting_connections.items():
+                    if p_key not in merged_conns:
+                        merged_conns[p_key] = p_val
+                survivor.accounting_connections = merged_conns
+            if not survivor.contact_email and dup.contact_email:
+                survivor.contact_email = dup.contact_email
+            if not survivor.billing_contact_email and dup.billing_contact_email:
+                survivor.billing_contact_email = dup.billing_contact_email
+
+            # 1. Re-link ClientOrganization rows
+            dup_clients = session.exec(
+                select(ClientOrganization).where(ClientOrganization.organization_id == dup_id)
+            ).all()
+            for cl in dup_clients:
+                cl.organization_id = surv_id
+                session.add(cl)
+
+            # 2. Re-link UserOrganizationMembership rows (avoiding duplicate email+org pairs)
+            surv_mem_emails = {
+                (m.user_email or "").strip().lower()
+                for m in session.exec(
+                    select(UserOrganizationMembership).where(
+                        UserOrganizationMembership.organization_id == surv_id
+                    )
+                ).all()
+            }
+            dup_mems = session.exec(
+                select(UserOrganizationMembership).where(
+                    UserOrganizationMembership.organization_id == dup_id
+                )
+            ).all()
+            for dm in dup_mems:
+                em = (dm.user_email or "").strip().lower()
+                if em in surv_mem_emails:
+                    session.delete(dm)
+                else:
+                    dm.organization_id = surv_id
+                    session.add(dm)
+                    surv_mem_emails.add(em)
+
+            # 3. Re-link FirmTeamMember rows (avoiding duplicate email+org pairs)
+            surv_ftm_emails = {
+                (f.email or "").strip().lower()
+                for f in session.exec(
+                    select(FirmTeamMember).where(FirmTeamMember.organization_id == surv_id)
+                ).all()
+            }
+            dup_ftms = session.exec(
+                select(FirmTeamMember).where(FirmTeamMember.organization_id == dup_id)
+            ).all()
+            for df in dup_ftms:
+                em = (df.email or "").strip().lower()
+                if em in surv_ftm_emails:
+                    session.delete(df)
+                else:
+                    df.organization_id = surv_id
+                    session.add(df)
+                    surv_ftm_emails.add(em)
+
+            # 4. Re-link CustomerPaymentRecord rows
+            dup_payments = session.exec(
+                select(CustomerPaymentRecord).where(CustomerPaymentRecord.organization_id == dup_id)
+            ).all()
+            for dp in dup_payments:
+                dp.organization_id = surv_id
+                session.add(dp)
+
+            # 5. Re-link ApiKeyUsageLog rows
+            dup_usage = session.exec(
+                select(ApiKeyUsageLog).where(ApiKeyUsageLog.organization_id == dup_id)
+            ).all()
+            for du in dup_usage:
+                du.organization_id = surv_id
+                session.add(du)
+
+            # 6. Re-link AccountingAgent rows
+            dup_agents = session.exec(
+                select(AccountingAgent).where(AccountingAgent.organization_id == dup_id)
+            ).all()
+            for da in dup_agents:
+                da.organization_id = surv_id
+                session.add(da)
+
+            session.add(survivor)
+            session.delete(dup)
+            merged_count += 1
+            merges.append({"removed_id": dup_id, "merged_into": surv_id, "name": survivor.name})
+
+    if merged_count > 0:
+        session.commit()
+
+    return {"merged_count": merged_count, "merges": merges}
 
 
 _migrations_checked = False

@@ -83,12 +83,12 @@ export const ACCOUNTING_PLATFORMS: AccountingPlatformInfo[] = [
   },
   {
     id: 'sage_business_cloud',
-    name: 'Sage Business Cloud / Evolution',
+    name: 'Sage Accounting',
     regionalPopularity: 'Standard Mid-Market ERP in Ghana & Nigeria',
     icon: '🌿',
-    status: 'in_progress',
-    targetProtocol: 'Sage Data Hub REST API',
-    description: 'Widely deployed across mid-tier manufacturing, retail, and commercial enterprises. In progress.',
+    status: 'live',
+    targetProtocol: 'Sage Business Cloud REST API v3.1 / OAuth2',
+    description: 'Widely deployed across mid-tier manufacturing, retail, and commercial enterprises with live bills, invoices, and ledger sync.',
   },
   {
     id: 'xero',
@@ -140,9 +140,9 @@ export const ACCOUNTING_PLATFORMS: AccountingPlatformInfo[] = [
     name: 'Wave Accounting',
     regionalPopularity: 'Popular for Micro-Merchants & Small Consultancies',
     icon: '🌊',
-    status: 'in_progress',
-    targetProtocol: 'Wave GraphQL API',
-    description: 'Free cloud accounting used by micro-enterprises and boutique service providers. In progress.',
+    status: 'live',
+    targetProtocol: 'Wave GraphQL API / OAuth2 & Access Token',
+    description: 'Cloud accounting for SMEs and boutique service providers with GraphQL customer, invoice, and product sync.',
   },
   {
     id: 'busy_accounting',
@@ -973,5 +973,30 @@ export interface AvailableStockAgentItem {
   schedule?: string;
   is_active_for_client: boolean;
   active_agent_id?: string | null;
+  subscriber_count?: number;
+  popularity_rank?: number;
   [key: string]: any;
+}
+
+export interface AccountingConnectionEntry {
+  platform: 'zoho_books' | 'quickbooks_online' | 'xero' | 'wave' | 'sage_business_cloud' | string;
+  name: string;
+  icon: string;
+  auth_type: 'oauth2' | 'oauth2_or_token' | string;
+  protocol: string;
+  is_connected: boolean;
+  business_id: string;
+  business_name: string;
+  api_region?: string;
+  connected_at?: string | null;
+  connected_by?: string | null;
+  has_token: boolean;
+  linked_clients_count: number;
+}
+
+export interface OrganizationAccountingConnectionsResponse {
+  organization_id: string;
+  organization_name: string;
+  connected_count: number;
+  connections: AccountingConnectionEntry[];
 }

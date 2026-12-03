@@ -1,6 +1,8 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useAutomation } from '../../context/AutomationContext';
 import { useClient } from '../../context/ClientContext';
+import { fetchClientCatalog, type CatalogItem } from '../../lib/api';
+import { ACCOUNTING_PLATFORMS } from '../../types/client';
 import { formatCurrency } from '../../lib/utils';
 import {
   Package,
@@ -8,14 +10,44 @@ import {
   RefreshCw,
   ArrowRight,
   Users,
+  Building2,
 } from 'lucide-react';
 
 export const CatalogSection: React.FC = () => {
-  const { catalog, refreshAll, isLoading, setActiveTab } = useAutomation();
+  const { setActiveTab } = useAutomation();
   const { currentClient } = useClient();
+  const [items, setItems] = useState<CatalogItem[]>([]);
+  const [isLoading, setIsLoading] = useState(false);
   const [search, setSearch] = useState('');
 
-  const items = catalog?.items || [];
+  const platformMeta =
+    ACCOUNTING_PLATFORMS.find((p) => p.id === currentClient?.accounting_software) ||
+    ACCOUNTING_PLATFORMS[0];
+
+  const loadClientCatalog = useCallback(
+    async (forceRefresh: boolean = false) => {
+      if (!currentClient?.id) {
+        setItems([]);
+        return;
+      }
+      setIsLoading(true);
+      try {
+        const res = await fetchClientCatalog(currentClient.id, undefined, forceRefresh);
+        setItems(res.items || []);
+      } catch (err) {
+        console.warn('Could not load client item catalog:', err);
+        setItems([]);
+      } finally {
+        setIsLoading(false);
+      }
+    },
+    [currentClient?.id]
+  );
+
+  useEffect(() => {
+    setSearch('');
+    loadClientCatalog(false);
+  }, [loadClientCatalog]);
 
   const filteredItems = items.filter(
     (i) =>
@@ -26,32 +58,37 @@ export const CatalogSection: React.FC = () => {
 
   return (
     <div className="space-y-6 animate-in fade-in duration-200">
-      
+
       {/* Header Banner */}
       <div className="glass-panel rounded-2xl p-5 shadow-xl border border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <Package className="w-5 h-5 text-sky-400" />
             <h2 className="text-base font-bold text-white tracking-tight">
-              Accounting Master Item &amp; Pricing Catalog
+              Client Item &amp; Pricing Catalog
             </h2>
+            <span className="inline-flex items-center gap-1 text-[10px] font-mono font-bold text-emerald-300 bg-emerald-950/80 border border-emerald-500/30 px-2 py-0.5 rounded-full">
+              <Building2 className="w-3 h-3" />
+              <span>{currentClient?.name || 'No Client Selected'}</span>
+            </span>
             <span className="text-[10px] font-mono font-bold text-sky-400 bg-sky-950/80 border border-sky-500/30 px-2 py-0.5 rounded-full">
-              Zoho Books API Sync
+              AR Agents Data &bull; {platformMeta.name}
             </span>
           </div>
-          <p className="text-xs text-slate-400 mt-0.5 max-w-2xl">
-            Standard pricing rates, SKU items, and accounting descriptions used by Gemini Vision OCR to reconcile line-items and classify invoices automatically.
+          <p className="text-xs text-slate-400 mt-1 max-w-2xl">
+            Client-organization SKU items, standard pricing rates, and line-item descriptions exclusively scoped to{' '}
+            <strong className="text-slate-200">{currentClient?.name}</strong> for Accounts Receivable (AR) agents to match and price customer invoices automatically.
           </p>
         </div>
 
         <div className="flex items-center gap-2.5 shrink-0">
           <button
-            onClick={() => refreshAll()}
-            disabled={isLoading}
+            onClick={() => loadClientCatalog(true)}
+            disabled={isLoading || !currentClient?.id}
             className="flex items-center gap-2 bg-gradient-to-r from-sky-600 to-indigo-600 hover:from-sky-500 hover:to-indigo-500 text-white text-xs font-bold px-4 py-2 rounded-xl shadow-lg shadow-sky-600/25 transition cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
-            <span>Sync Catalog from Zoho</span>
+            <span>Sync {platformMeta.name} Catalog</span>
           </button>
         </div>
       </div>
@@ -83,7 +120,7 @@ export const CatalogSection: React.FC = () => {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-900/80 border border-slate-800/80 rounded-xl p-2.5">
         <div className="flex items-center gap-2">
           <span className="text-xs font-bold text-white px-2">
-            Active Catalog Items
+            {currentClient?.name} Active Catalog Items
           </span>
           <span className="text-[11px] font-mono font-bold text-sky-400 bg-sky-950 border border-sky-500/30 px-2 py-0.5 rounded-md">
             {filteredItems.length} of {items.length} SKUs
@@ -110,19 +147,25 @@ export const CatalogSection: React.FC = () => {
               <tr>
                 <th className="py-3 px-4">Item / SKU Name</th>
                 <th className="py-3 px-4">Description &amp; Line-Item Mapping</th>
-                <th className="py-3 px-4">Zoho Item ID</th>
+                <th className="py-3 px-4">Accounting Item ID</th>
                 <th className="py-3 px-4 text-right">Standard Rate</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60 text-slate-300 font-medium">
-              {filteredItems.length > 0 ? (
+              {isLoading ? (
+                <tr>
+                  <td colSpan={4} className="py-12 text-center text-slate-400 text-xs">
+                    Loading item catalog for {currentClient?.name}...
+                  </td>
+                </tr>
+              ) : filteredItems.length > 0 ? (
                 filteredItems.map((item) => (
                   <tr key={item.item_id} className="hover:bg-slate-850/50 transition-colors">
                     <td className="py-3 px-4 font-bold text-white">{item.name}</td>
                     <td className="py-3 px-4 text-slate-400">{item.description || '-'}</td>
                     <td className="py-3 px-4 font-mono text-sky-400 text-[11px]">{item.item_id}</td>
                     <td className="py-3 px-4 text-right font-mono font-bold text-emerald-400">
-                      {formatCurrency(item.rate)}
+                      {formatCurrency(item.rate ?? 0)}
                     </td>
                   </tr>
                 ))
@@ -131,7 +174,7 @@ export const CatalogSection: React.FC = () => {
                   <td colSpan={4} className="py-12 text-center text-slate-500 text-xs">
                     {search ? (
                       <div>
-                        No items matching &ldquo;{search}&rdquo;.
+                        No items matching &ldquo;{search}&rdquo; for {currentClient?.name}.
                         <button
                           onClick={() => setSearch('')}
                           className="ml-2 text-sky-400 hover:underline cursor-pointer"
@@ -141,7 +184,7 @@ export const CatalogSection: React.FC = () => {
                       </div>
                     ) : (
                       <div>
-                        No items in catalog. Click &ldquo;Sync Catalog from Zoho&rdquo; to populate master items.
+                        No items in catalog for <strong>{currentClient?.name}</strong> yet. Connect {platformMeta.name} in Client Settings and click &ldquo;Sync {platformMeta.name} Catalog&rdquo; to populate client items for AR agents.
                       </div>
                     )}
                   </td>
