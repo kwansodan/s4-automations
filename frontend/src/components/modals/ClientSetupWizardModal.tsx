@@ -251,7 +251,7 @@ export const ClientSetupWizardModal: React.FC = () => {
         agents: [],
         team_members: teamMembers,
         active_integrations: [
-          'Gemini Vision',
+          'AI Vision',
           currentPlatform?.name || 'Accounting Platform',
           'Inngest',
         ],
@@ -488,10 +488,10 @@ export const ClientSetupWizardModal: React.FC = () => {
               <div>
                 <h3 className="text-sm font-bold text-white flex items-center gap-2">
                   <Sliders className="w-4 h-4 text-sky-400" />
-                  <span>Target Accounting Platform Integration (West Africa)</span>
+                  <span>Target Accounting Platform Integration</span>
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Select the core accounting platform your client operates. <strong>Zoho Books</strong>, <strong>QuickBooks Online</strong>, and <strong>Xero</strong> are production-ready with live API synchronization. Connectors for other top West African ERP and accounting suites are in active development.
+                  Select the core accounting platform your client operates. <strong>Zoho Books</strong>, <strong>QuickBooks Online</strong>, and <strong>Xero</strong> are production-ready with live API synchronization. Connectors for other leading global ERP and accounting suites are in active development.
                 </p>
               </div>
 
@@ -870,7 +870,7 @@ export const ClientSetupWizardModal: React.FC = () => {
                     />
                     <input
                       type="tel"
-                      placeholder="WhatsApp (optional)"
+                      placeholder="Phone / Telegram (optional)"
                       value={newMemberPhone}
                       onChange={(e) => setNewMemberPhone(e.target.value)}
                       className="bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-sky-500"

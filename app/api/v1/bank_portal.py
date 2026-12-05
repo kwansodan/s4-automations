@@ -1946,11 +1946,10 @@ async def accountant_list_information_requests(
 
     with Session(get_engine()) as session:
         all_clients = session.exec(select(ClientOrganization)).all()
-        client_name_map: Dict[str, str] = {c.id: c.name for c in all_clients}
-        client_icon_map: Dict[str, str] = {c.id: (c.icon or "🏢") for c in all_clients}
 
         target_aliases: Optional[List[str]] = None
         canonical_target_client_id: Optional[str] = None
+        scoped_client_ids: Optional[set] = None
         if client_id and client_id.strip().upper() != "ALL":
             canonical_target_client_id = client_id.strip()
             verify_client_access(
@@ -1959,10 +1958,12 @@ async def accountant_list_information_requests(
                 canonical_target_client_id,
                 allow_missing_for_platform_admin=True,
             )
+            scoped_client_ids = {canonical_target_client_id}
             target_aliases = get_client_id_aliases(canonical_target_client_id) or [canonical_target_client_id]
         else:
             allowed_clients = get_accessible_client_ids(session, current_user, organization_id)
             if allowed_clients is not None:
+                scoped_client_ids = set(allowed_clients)
                 expanded: List[str] = []
                 for allowed_cid in sorted(allowed_clients):
                     for alias in (get_client_id_aliases(allowed_cid) or [allowed_cid]):
@@ -1970,6 +1971,14 @@ async def accountant_list_information_requests(
                             expanded.append(alias)
                 # Use an impossible sentinel so empty tenants return no rows instead of everything
                 target_aliases = expanded or ["__no_accessible_clients__"]
+
+        scoped_clients = (
+            [c for c in all_clients if c.id in scoped_client_ids]
+            if scoped_client_ids is not None
+            else list(all_clients)
+        )
+        client_name_map: Dict[str, str] = {c.id: c.name for c in scoped_clients}
+        client_icon_map: Dict[str, str] = {c.id: (c.icon or "🏢") for c in scoped_clients}
 
         # 1. Gather BankTransaction requests
         bank_query = select(BankTransaction)
@@ -2271,7 +2280,7 @@ async def accountant_list_information_requests(
         }
 
         by_client_map: Dict[str, Dict[str, Any]] = {}
-        for c in all_clients:
+        for c in scoped_clients:
             by_client_map[c.id] = {
                 "client_id": c.id,
                 "client_name": c.name,

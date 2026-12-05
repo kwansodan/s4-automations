@@ -104,7 +104,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   const [sandboxSample, setSandboxSample] = useState<'cement' | 'fuel' | 'logistics' | 'custom'>('cement');
   const [isSimulatingOcr, setIsSimulatingOcr] = useState(false);
   const [ocrResult, setOcrResult] = useState<SandboxOcrResult | null>(null);
+  const [ocrError, setOcrError] = useState<string | null>(null);
   const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
+  const [uploadedPreviewUrl, setUploadedPreviewUrl] = useState<string | null>(null);
+  const [isDragOver, setIsDragOver] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Pilot Provisioning State
@@ -174,12 +177,44 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   const handleRunOcrDemo = async (sampleType: 'cement' | 'fuel' | 'logistics') => {
     setSandboxSample(sampleType);
     setUploadedFileName(null);
+    if (uploadedPreviewUrl) {
+      URL.revokeObjectURL(uploadedPreviewUrl);
+      setUploadedPreviewUrl(null);
+    }
+    setOcrError(null);
     setIsSimulatingOcr(true);
     try {
       const res = await runPublicSandboxOcrApi(sampleType);
       setOcrResult(res);
     } catch (err: any) {
-      console.error('Error fetching sample OCR:', err);
+      setOcrError(err.message || 'Could not load sample invoice.');
+    } finally {
+      setIsSimulatingOcr(false);
+    }
+  };
+
+  const processSandboxFile = async (file: File) => {
+    if (!file) return;
+    if (file.size > 10 * 1024 * 1024) {
+      setOcrError('File is too large. Maximum supported size for the live demo is 10 MB.');
+      return;
+    }
+    setSandboxSample('custom');
+    setUploadedFileName(file.name);
+    setOcrError(null);
+    if (uploadedPreviewUrl) {
+      URL.revokeObjectURL(uploadedPreviewUrl);
+      setUploadedPreviewUrl(null);
+    }
+    if (file.type.startsWith('image/')) {
+      setUploadedPreviewUrl(URL.createObjectURL(file));
+    }
+    setIsSimulatingOcr(true);
+    try {
+      const res = await runPublicSandboxOcrApi(file);
+      setOcrResult(res);
+    } catch (err: any) {
+      setOcrError(err.message || 'Could not extract fields from this document. Please upload a clear PDF, PNG, or JPG invoice.');
     } finally {
       setIsSimulatingOcr(false);
     }
@@ -187,18 +222,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
-    setSandboxSample('custom');
-    setUploadedFileName(file.name);
-    setIsSimulatingOcr(true);
-    try {
-      const res = await runPublicSandboxOcrApi(file);
-      setOcrResult(res);
-    } catch (err: any) {
-      alert(`OCR extraction notice: ${err.message || 'Could not parse document'}`);
-    } finally {
-      setIsSimulatingOcr(false);
+    if (file) {
+      await processSandboxFile(file);
     }
+    e.target.value = '';
   };
 
   const openLeadModalWithTier = (tierTitle?: string, agentId?: string) => {
@@ -344,7 +371,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 className="w-full sm:w-auto px-5 py-3.5 bg-white hover:bg-slate-50 text-slate-800 border border-[#E2E8F0] rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer flex items-center justify-center gap-2 shadow-xs"
               >
                 <MessageSquare className="w-4 h-4 text-[#059669]" />
-                <span>Test F-AP Agent on WhatsApp (10-Min Setup)</span>
+                <span>Test F-AP Agent on Telegram (10-Min Setup)</span>
               </a>
             </div>
 
@@ -407,7 +434,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 </p>
                 <div className="pt-2 text-[11px] text-[#0284C7] font-medium flex items-center gap-1.5">
                   <Check className="w-3.5 h-3.5 text-[#0284C7]" />
-                  <span>Supports PDF, JPG, PNG, and WhatsApp photos</span>
+                  <span>Supports PDF, JPG, PNG, and Telegram photos</span>
                 </div>
               </div>
 
@@ -418,7 +445,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 </div>
                 <h3 className="text-base font-bold text-[#0F172A]">Review &amp; Reconcile</h3>
                 <p className="text-xs text-[#64748B] leading-relaxed">
-                  The S4 Neural Ingestion Engine reads handwriting, calculates statutory Ghana VAT/NHIL taxes, and flags discrepancies. Verify totals in a familiar Google Sheet or web inbox.
+                  The S4 Neural Ingestion Engine reads handwriting, calculates configurable VAT and withholding taxes, and flags discrepancies. Verify totals in a familiar Google Sheet or web inbox.
                 </p>
                 <div className="pt-2 text-[11px] text-[#059669] font-medium flex items-center gap-1.5">
                   <Check className="w-3.5 h-3.5 text-[#059669]" />
@@ -454,10 +481,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 Live Interactive Sandbox
               </span>
               <h2 className="text-2xl sm:text-3xl font-bold text-[#0F172A]">
-                Test Gemini Vision on Real African Business Vendor Bills
+                Test AI Vision on Real Business Vendor Bills
               </h2>
               <p className="text-xs sm:text-sm text-[#64748B] leading-relaxed">
-                Choose a messy sample below or drop your company's own physical bill to see live 5-second extraction, GRA tax segregation, and 3-way matching.
+                Choose a messy sample below or drop your company's own physical bill to see live 5-second extraction, tax breakdown, and 3-way matching.
               </p>
             </div>
 
@@ -473,9 +500,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             {/* Sample Switcher Tabs & Upload Trigger */}
             <div className="flex flex-wrap justify-center gap-2">
               {[
-                { id: 'cement', label: 'Ghacem Cement Waybill (Handwritten)' },
-                { id: 'fuel', label: 'TotalEnergies Fuel Receipt (Thermal)' },
-                { id: 'logistics', label: 'Bollore Freight & Demurrage Bill' },
+                { id: 'cement', label: 'Commercial Supply Invoice' },
+                { id: 'fuel', label: 'Cloud & SaaS Infrastructure Bill' },
+                { id: 'logistics', label: 'Global Freight & Logistics Bill' },
               ].map((s) => (
                 <button
                   key={s.id}
@@ -500,61 +527,96 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 }`}
               >
                 <Upload className="w-3.5 h-3.5 text-[#059669]" />
-                <span>{uploadedFileName ? `File: ${uploadedFileName.slice(0, 18)}...` : '⚡ Drop Your Own Bill / Receipt'}</span>
+                <span>{uploadedFileName ? `File: ${uploadedFileName.slice(0, 18)}...` : 'Drop or Upload Your Own Bill / Receipt'}</span>
               </button>
             </div>
 
+            {ocrError && (
+              <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center justify-between gap-3">
+                <span><strong>Extraction Notice:</strong> {ocrError}</span>
+                <button
+                  type="button"
+                  onClick={() => setOcrError(null)}
+                  className="text-rose-500 hover:text-rose-800 font-bold cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+
             {/* Sandbox Comparison View */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 bg-white border border-[#E2E8F0] rounded-2xl p-6 shadow-sm relative">
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setIsDragOver(true);
+              }}
+              onDragLeave={() => setIsDragOver(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setIsDragOver(false);
+                const dropped = e.dataTransfer.files?.[0];
+                if (dropped) processSandboxFile(dropped);
+              }}
+              className={`grid grid-cols-1 lg:grid-cols-12 gap-6 bg-white border rounded-2xl p-6 shadow-sm relative transition ${
+                isDragOver ? 'border-[#0284C7] ring-2 ring-[#0284C7]/20' : 'border-[#E2E8F0]'
+              }`}
+            >
               
               {/* Left: Document Mock / Status (5 cols) */}
               <div className="lg:col-span-5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl p-4 flex flex-col justify-between space-y-4">
                 <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-2">
                   <span className="text-[11px] font-mono text-[#64748B] uppercase tracking-wider">
-                    {sandboxSample === 'custom' ? 'Uploaded Document' : 'Physical Source Bill'}
+                    {sandboxSample === 'custom' ? 'Uploaded Document' : 'Sample Source Bill'}
                   </span>
                   <span className="text-[10px] bg-amber-50 text-amber-800 border border-amber-200 px-2 py-0.5 rounded font-mono font-medium">
-                    {sandboxSample === 'custom' ? 'Live Prospect File' : 'Real West African Sample'}
+                    {sandboxSample === 'custom' ? 'Live Upload' : 'Interactive Sample'}
                   </span>
                 </div>
 
                 {isSimulatingOcr ? (
                   <div className="py-12 flex flex-col items-center justify-center space-y-3 text-center">
                     <RefreshCw className="w-8 h-8 text-[#0284C7] animate-spin" />
-                    <p className="text-xs font-semibold text-[#0F172A]">Scanning with Gemini Vision AI...</p>
-                    <p className="text-[11px] text-[#64748B]">Extracting line items, TIN, and GRA statutory tax levies</p>
+                    <p className="text-xs font-semibold text-[#0F172A]">Scanning with AI Vision Engine...</p>
+                    <p className="text-[11px] text-[#64748B]">Extracting line items, tax ID, and tax breakdown</p>
                   </div>
                 ) : (
                   <div className="p-4 bg-white rounded-lg border border-[#E2E8F0] font-mono text-[11px] text-[#0F172A] space-y-2.5 shadow-2xs">
+                    {uploadedPreviewUrl && (
+                      <div className="mb-2 rounded-md overflow-hidden border border-[#E2E8F0] max-h-36 flex items-center justify-center bg-slate-50">
+                        <img src={uploadedPreviewUrl} alt={uploadedFileName || 'Uploaded invoice'} className="max-h-36 object-contain" />
+                      </div>
+                    )}
                     <div className="text-xs font-bold text-[#0F172A] border-b border-[#E2E8F0] pb-1.5 flex items-center justify-between">
                       <span>{ocrResult?.vendor_name || 'Loading Vendor Bill...'}</span>
-                      <span className="text-[10px] font-mono text-[#64748B]">{ocrResult?.currency || 'GHS'}</span>
+                      <span className="text-[10px] font-mono text-[#64748B]">{ocrResult?.currency || 'USD'}</span>
                     </div>
                     <p className="text-[#64748B]">
-                      Bill #: <strong className="text-[#0F172A]">{ocrResult?.bill_number || 'INV-2026'}</strong> • Date: <strong className="text-[#0F172A]">{ocrResult?.bill_date || '2026-11-28'}</strong>
+                      Bill #: <strong className="text-[#0F172A]">{ocrResult?.bill_number || 'INV-2026'}</strong> | Date: <strong className="text-[#0F172A]">{ocrResult?.bill_date || '2026-11-28'}</strong>
                     </p>
                     <p className="text-[#64748B]">
-                      TIN: <strong className="text-[#0284C7]">{ocrResult?.vendor_tin || 'C0001889241'}</strong>
+                      Tax ID: <strong className="text-[#0284C7]">{ocrResult?.vendor_tin || 'Not Listed'}</strong>
                     </p>
                     
                     <div className="pt-2 border-t border-[#E2E8F0] space-y-1 text-[#0F172A]">
                       <p className="text-[10px] font-bold uppercase tracking-wider text-[#64748B]">Detected Line Items:</p>
                       {(ocrResult?.line_items || []).slice(0, 3).map((item, idx) => (
                         <p key={idx} className="truncate">
-                          • {item.item_description}: {item.quantity} @ {item.unit_rate.toFixed(2)}
+                          - {item.item_description}: {item.quantity} @ {item.unit_rate.toFixed(2)}
                         </p>
                       ))}
                     </div>
 
                     <div className="text-[10px] text-amber-700 pt-2 italic">
-                      [Extracted directly from paper photograph with ink, smudges, and folds]
+                      {sandboxSample === 'custom'
+                        ? `Extracted live from ${uploadedFileName || 'uploaded document'}`
+                        : '[Drag and drop any PDF or image invoice here to test live AI extraction]'}
                     </div>
                   </div>
                 )}
 
                 <div className="text-[11px] text-[#64748B] flex items-center justify-between pt-2 border-t border-[#E2E8F0]">
                   <span>Confidence: <strong className="text-[#059669] font-mono">{ocrResult?.confidence_score || 99.2}%</strong></span>
-                  <span>Engine: <strong className="text-[#0284C7]">Gemini 2.5 Flash ({ocrResult?.processing_seconds || 4.1}s)</strong></span>
+                  <span>Engine: <strong className="text-[#0284C7]">AI Vision Engine ({ocrResult?.processing_seconds || 3.9}s)</strong></span>
                 </div>
               </div>
 
@@ -578,7 +640,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                         <th className="py-2.5 px-3">Item / Description</th>
                         <th className="py-2.5 px-2 text-right">Qty</th>
                         <th className="py-2.5 px-2 text-right">Rate</th>
-                        <th className="py-2.5 px-3 text-right">Total (GHS)</th>
+                        <th className="py-2.5 px-3 text-right">Total ({ocrResult?.currency || 'USD'})</th>
                         <th className="py-2.5 px-2 text-center">Audit</th>
                       </tr>
                     </thead>
@@ -596,33 +658,33 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   </table>
                 </div>
 
-                {/* Subtotal & Statutory Tax Breakdown Card */}
+                {/* Subtotal & Tax Breakdown Card */}
                 {ocrResult && (
                   <div className="p-3.5 bg-[#F8FAFC] rounded-xl border border-[#E2E8F0] grid grid-cols-2 gap-3 text-xs">
                     <div>
-                      <div className="text-[10px] text-[#64748B] uppercase font-mono font-bold mb-1">GRA Statutory Taxes (Act 896):</div>
+                      <div className="text-[10px] text-[#64748B] uppercase font-mono font-bold mb-1">Tax &amp; Levy Breakdown:</div>
                       <div className="space-y-0.5 text-[11px] text-slate-700 font-mono">
                         {Object.entries(ocrResult.tax_breakdown || {}).map(([taxName, amt]) => (
                           <div key={taxName} className="flex justify-between">
                             <span>{taxName}:</span>
-                            <span className="font-semibold text-[#0F172A]">GHS {amt.toFixed(2)}</span>
+                            <span className="font-semibold text-[#0F172A]">{ocrResult.currency || 'USD'} {Number(amt).toFixed(2)}</span>
                           </div>
                         ))}
                       </div>
                     </div>
                     <div className="flex flex-col justify-end text-right space-y-1">
                       <div className="text-xs text-[#64748B]">
-                        Subtotal: <strong className="text-[#0F172A] font-mono">GHS {ocrResult.subtotal_ghs.toFixed(2)}</strong>
+                        Subtotal: <strong className="text-[#0F172A] font-mono">{ocrResult.currency || 'USD'} {ocrResult.subtotal_ghs.toFixed(2)}</strong>
                       </div>
                       <div className="text-xs text-[#64748B]">
-                        Total Taxes: <strong className="text-[#0284C7] font-mono">GHS {ocrResult.total_tax_ghs.toFixed(2)}</strong>
+                        Total Taxes: <strong className="text-[#0284C7] font-mono">{ocrResult.currency || 'USD'} {ocrResult.total_tax_ghs.toFixed(2)}</strong>
                       </div>
                       <div className="text-sm font-bold text-[#059669] pt-1 border-t border-[#E2E8F0]">
-                        Total Amount: <span className="font-mono">GHS {ocrResult.total_amount_ghs.toFixed(2)}</span>
+                        Total Amount: <span className="font-mono">{ocrResult.currency || 'USD'} {ocrResult.total_amount_ghs.toFixed(2)}</span>
                       </div>
                       {ocrResult.wht_applicable && (
                         <div className="text-[11px] text-amber-700 font-medium">
-                          WHT Deducted: GHS {ocrResult.wht_amount_ghs.toFixed(2)} (Net: GHS {ocrResult.net_payable_ghs.toFixed(2)})
+                          WHT Deducted: {ocrResult.currency || 'USD'} {ocrResult.wht_amount_ghs.toFixed(2)} (Net: {ocrResult.currency || 'USD'} {ocrResult.net_payable_ghs.toFixed(2)})
                         </div>
                       )}
                     </div>
@@ -632,7 +694,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 {/* Conversion Action Footer */}
                 <div className="pt-3 border-t border-[#E2E8F0] flex flex-col sm:flex-row items-center justify-between gap-3">
                   <span className="text-xs text-[#64748B] text-center sm:text-left">
-                    {ocrResult?.conversion_callout || 'Draft invoice prepared for Zoho Books, QuickBooks, or Odoo.'}
+                    {ocrResult?.conversion_callout || 'Draft invoice prepared for Zoho Books, QuickBooks, Xero, Wave, or Sage.'}
                   </span>
                   <button
                     onClick={() => openLeadModalWithTier('Free OCR Pilot')}
@@ -810,7 +872,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 Trusted by Top Accounting Practices &amp; High-Volume Businesses
               </h2>
               <p className="text-xs sm:text-sm text-[#64748B] leading-relaxed">
-                Real operational benchmarks across West African hospitality, retail, and advisory firms.
+                Real operational benchmarks across hospitality, retail, and accounting advisory firms worldwide.
               </p>
             </div>
 
@@ -824,7 +886,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   "4 Days of Linen Reconciliation Cut to 15 Minutes"
                 </h3>
                 <p className="text-xs text-[#64748B] leading-relaxed">
-                  A premier Accra hospitality group processing over 800 monthly multi-item laundry control chits eliminated manual keying and discrepancy arguments with suppliers.
+                  A multi-property hospitality group processing over 800 monthly multi-item laundry control chits eliminated manual keying and discrepancy arguments with suppliers.
                 </p>
                 <div className="pt-2 border-t border-[#E2E8F0] flex items-center justify-between text-[11px] text-slate-500 font-mono">
                   <span>Reconciliation: 100%</span>
@@ -1014,13 +1076,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 Book Your Free Automation Walkthrough
               </button>
               <a
-                href={whatsappUrl}
-                target="_blank"
-                rel="noreferrer"
+                href="mailto:support@service4gh.com"
                 className="px-5 py-3 bg-[#0369A1] hover:bg-[#075985] text-white border border-sky-300/40 rounded-xl text-xs sm:text-sm font-semibold transition flex items-center gap-2"
               >
                 <MessageSquare className="w-3.5 h-3.5" />
-                <span>Chat with Senior Team on WhatsApp</span>
+                <span>Contact Support (support@service4gh.com)</span>
               </a>
             </div>
           </div>
@@ -1030,7 +1090,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       {/* 11. Footer */}
       <footer className="py-8 bg-white border-t border-[#E2E8F0] text-[#64748B] text-xs">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-center sm:text-left">
-          <p>© 2026 S4 Automations Inc. All rights reserved. Bank-Grade Security &amp; TLS 1.3 Certified.</p>
+          <p>© 2026 S4 Automations. S4 Automations is a service run by Service 4 Limited Company. All rights reserved. Bank-Grade Security &amp; TLS 1.3 Certified.</p>
           <div className="flex flex-wrap items-center justify-center gap-4 text-slate-500 text-xs font-medium">
             <a
               href="/privacy.html"
@@ -1137,7 +1197,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                     {pilotProvisioned.inbound_email}
                   </p>
                   <p className="text-[11px] text-slate-500">
-                    Forward any vendor bill or paper receipt to this email to trigger automatic Gemini extraction and 3-way matching.
+                    Forward any vendor bill or paper receipt to this email to trigger automatic AI extraction and 3-way matching.
                   </p>
                 </div>
 
@@ -1186,7 +1246,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   </div>
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                      WhatsApp / Phone *
+                      Phone / Telegram *
                     </label>
                     <input
                       type="text"

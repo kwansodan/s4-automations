@@ -2,13 +2,14 @@
 
 import time
 from typing import Dict, Any, Optional
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
+from app.api.deps import require_authenticated_user, verify_client_access
 from app.services.zoho_service import ZohoBooksService
 from app.utils.logging import get_logger
 
 logger = get_logger("api.catalog")
-router = APIRouter(prefix="/catalog", tags=["Zoho Books Catalog"])
+router = APIRouter(prefix="/catalog", tags=["Accounting Catalog"])
 
 _catalog_cache: Dict[str, Dict[str, Any]] = {}
 _catalog_cache_time: Dict[str, float] = {}
@@ -19,6 +20,7 @@ async def get_zoho_catalog(
     client_id: Optional[str] = None,
     organization_id: Optional[str] = None,
     force_refresh: bool = False,
+    current_user: Dict[str, Any] = Depends(require_authenticated_user),
 ) -> Dict[str, Any]:
     """Returns active item catalog and contacts scoped strictly to the specified ClientOrganization."""
     # Strict client-level isolation: never leak another client's or subscriber's global items
@@ -34,8 +36,6 @@ async def get_zoho_catalog(
 
     cache_key = f"{client_id}:{organization_id or 'default'}"
     now = time.time()
-    if not force_refresh and cache_key in _catalog_cache and (now - _catalog_cache_time.get(cache_key, 0.0) < 600):
-        return _catalog_cache[cache_key]
 
     client_obj = None
     client_name = None
@@ -45,15 +45,21 @@ async def get_zoho_catalog(
         from app.db.session import get_engine
         from app.models.db_models import ClientOrganization
         with Session(get_engine()) as session:
-            client_obj = session.exec(
-                select(ClientOrganization).where(
-                    (ClientOrganization.id == client_id) | (ClientOrganization.name == client_id)
-                )
-            ).first()
+            client_obj = verify_client_access(
+                session,
+                current_user,
+                client_id,
+                allow_missing_for_platform_admin=True,
+            )
             if client_obj:
                 client_name = client_obj.name
     except Exception as e:
+        if hasattr(e, "status_code"):
+            raise
         logger.debug(f"Could not load client organization '{client_id}': {e}")
+
+    if not force_refresh and cache_key in _catalog_cache and (now - _catalog_cache_time.get(cache_key, 0.0) < 600):
+        return _catalog_cache[cache_key]
 
     # Initialize client-scoped accounting service
     contacts = []

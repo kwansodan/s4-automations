@@ -18,7 +18,7 @@ export function renderProgressTracker(container) {
           <span class="badge badge-outline">Ready</span>
         </div>
         <p style="font-size: 0.85rem; color: var(--text-muted); margin-top: 0.5rem;">
-          Click <strong>Run Ingestion Pipeline</strong> or <strong>Generate Draft Invoices</strong> to process live hotel laundry slips with Gemini Flash OCR.
+          Click <strong>Run Ingestion Pipeline</strong> or <strong>Generate Draft Invoices</strong> to process live hotel laundry slips with AI Vision OCR.
         </p>
       </div>
     `;

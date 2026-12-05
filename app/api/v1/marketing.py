@@ -610,8 +610,8 @@ async def run_public_sandbox_ocr(
     request: Request,
 ) -> Dict[str, Any]:
     """
-    Public live OCR sandbox allowing prospects to test Gemini Vision extraction
-    on actual vendor bills or interactive samples (Ghacem cement, fuel receipts, freight waybills).
+    Public live OCR sandbox allowing prospects to test AI Vision extraction
+    on actual vendor bills or interactive global reference samples.
     Supports both JSON and Multipart Form data.
     """
     import time
@@ -621,12 +621,14 @@ async def run_public_sandbox_ocr(
     file_name = "sample_vendor_bill.png"
     mime_type = "image/png"
     sample_key: Optional[str] = None
+    was_file_upload = False
 
     ct = request.headers.get("content-type", "").lower()
     if "multipart/form-data" in ct:
         form = await request.form()
         uploaded_file = form.get("file")
         if uploaded_file and hasattr(uploaded_file, "read"):
+            was_file_upload = True
             file_bytes = await uploaded_file.read()
             file_name = getattr(uploaded_file, "filename", file_name) or file_name
             mime_type = getattr(uploaded_file, "content_type", mime_type) or mime_type
@@ -638,208 +640,261 @@ async def run_public_sandbox_ocr(
             file_name = body.get("file_name", file_name)
             mime_type = body.get("mime_type", mime_type)
             if body.get("file_base64"):
+                was_file_upload = True
                 try:
                     file_bytes = base64.b64decode(body["file_base64"])
                 except Exception as e:
                     logger.warning(f"Failed to decode base64 file for sandbox: {e}")
+                    raise HTTPException(status_code=400, detail="Invalid base64 file payload.")
+        except HTTPException:
+            raise
         except Exception:
             pass
 
-    # Real Gemini Vision OCR if live bytes provided and API key configured
-    if file_bytes and settings.GEMINI_API_KEY and not settings.MOCK_MODE:
+    if was_file_upload:
+        if not file_bytes or len(file_bytes) == 0:
+            raise HTTPException(status_code=400, detail="Uploaded file is empty. Please upload a valid PDF or image invoice.")
+        if len(file_bytes) > 10 * 1024 * 1024:
+            raise HTTPException(status_code=400, detail="Uploaded file exceeds the 10 MB sandbox limit.")
+
+        lower_name = (file_name or "").lower()
+        if not mime_type or mime_type == "application/octet-stream":
+            if lower_name.endswith(".pdf"):
+                mime_type = "application/pdf"
+            elif lower_name.endswith(".png"):
+                mime_type = "image/png"
+            elif lower_name.endswith(".webp"):
+                mime_type = "image/webp"
+            elif lower_name.endswith((".jpg", ".jpeg")):
+                mime_type = "image/jpeg"
+
+        supported_mimes = {"application/pdf", "image/png", "image/jpeg", "image/jpg", "image/webp"}
+        if mime_type.lower() not in supported_mimes:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unsupported file format '{mime_type}'. Please upload a PDF, PNG, JPG, or WEBP invoice.",
+            )
+
+        if not settings.GEMINI_API_KEY or settings.MOCK_MODE:
+            raise HTTPException(
+                status_code=503,
+                detail="Live AI Vision extraction is currently unavailable in this environment. Try one of the interactive sample bills.",
+            )
+
         try:
             from app.services.ocr_service import GeminiOCRService
             ocr_service = GeminiOCRService()
-            extracted = ocr_service.extract_ap_bill(file_bytes, mime_type, file_name)
+            extracted = await ocr_service.extract_vendor_bill(file_bytes, mime_type, file_name)
             duration_sec = round(time.time() - start_time, 2)
-            
+
             items_list = []
             for it in (extracted.items or []):
+                qty = float(it.quantity or 1.0)
+                rate = float(it.unit_rate or 0.0)
+                line_total = float(it.amount or round(qty * rate, 2))
                 items_list.append({
-                    "item_description": it.item_description or "General Supplier Item",
-                    "quantity": it.quantity or 1.0,
-                    "unit_rate": it.unit_rate or 0.0,
-                    "line_total": it.amount or round((it.quantity or 1.0) * (it.unit_rate or 0.0), 2),
-                    "tax_rate": it.tax_rate or 0.0,
+                    "item_description": it.item_description or "Line Item",
+                    "quantity": qty,
+                    "unit_rate": rate,
+                    "line_total": line_total,
+                    "tax_rate": float(it.tax_rate or 0.0),
                     "audit_status": "Verified",
                 })
 
+            subtotal_val = float(extracted.subtotal_amount or 0.0)
+            total_tax_val = float(extracted.total_tax_amount or 0.0)
+            total_val = float(extracted.total_amount or round(subtotal_val + total_tax_val, 2))
+            if subtotal_val == 0.0 and total_val > 0.0:
+                subtotal_val = round(total_val - total_tax_val, 2)
+            if not items_list and total_val > 0.0:
+                items_list.append({
+                    "item_description": extracted.notes or f"Invoice {extracted.bill_number or file_name}",
+                    "quantity": 1.0,
+                    "unit_rate": subtotal_val or total_val,
+                    "line_total": subtotal_val or total_val,
+                    "tax_rate": 0.0,
+                    "audit_status": "Extracted",
+                })
+
+            tax_breakdown = dict(extracted.tax_breakdown or {})
+            if not tax_breakdown and total_tax_val > 0:
+                tax_breakdown = {"Sales Tax / VAT": round(total_tax_val, 2)}
+
+            currency_code = (extracted.currency or "USD").upper()
+
             return {
                 "success": True,
-                "vendor_name": extracted.vendor_name or "Verified Supplier",
-                "vendor_tin": extracted.vendor_tin or "GRA-TIN-AVAILABLE",
-                "bill_number": extracted.bill_number or "INV-2026-LIVE",
+                "is_live_upload": True,
+                "file_name": file_name,
+                "vendor_name": extracted.vendor_name or "Extracted Supplier",
+                "vendor_tin": extracted.vendor_tin or "Not Listed",
+                "bill_number": extracted.bill_number or "INV-EXTRACTED",
                 "bill_date": str(extracted.bill_date or get_utc_now().strftime("%Y-%m-%d")),
-                "currency": extracted.currency or "GHS",
-                "subtotal_ghs": extracted.subtotal_amount or 0.0,
-                "tax_breakdown": extracted.tax_breakdown or {
-                    "VAT (15%)": round((extracted.subtotal_amount or 0.0) * 0.15, 2),
-                    "NHIL (2.5%)": round((extracted.subtotal_amount or 0.0) * 0.025, 2),
-                    "GETFund (2.5%)": round((extracted.subtotal_amount or 0.0) * 0.025, 2),
-                    "COVID-19 Levy (1%)": round((extracted.subtotal_amount or 0.0) * 0.01, 2),
-                },
-                "total_tax_ghs": extracted.total_tax_amount or 0.0,
-                "total_amount_ghs": extracted.total_amount or 0.0,
-                "wht_applicable": extracted.wht_applicable,
-                "wht_amount_ghs": extracted.wht_amount or 0.0,
-                "net_payable_ghs": extracted.net_payable_amount or extracted.total_amount or 0.0,
+                "currency": currency_code,
+                "subtotal_ghs": subtotal_val,
+                "tax_breakdown": tax_breakdown,
+                "total_tax_ghs": total_tax_val,
+                "total_amount_ghs": total_val,
+                "wht_applicable": bool(extracted.wht_applicable),
+                "wht_amount_ghs": float(extracted.wht_amount or 0.0),
+                "net_payable_ghs": float(extracted.net_payable_amount or total_val),
                 "line_items": items_list,
                 "confidence_score": 99.2,
                 "processing_seconds": duration_sec,
                 "audit_notes": [
-                    "Gemini 2.5 Flash Vision: 100% extracted from uploaded image.",
-                    "GRA statutory e-VAT levies segregated.",
-                    "Ready for 3-way matching and ERP sync.",
+                    f"AI Vision Engine: Extracted {len(items_list)} line item(s) from {file_name}.",
+                    "Tax & withholding breakdown structured for ERP posting.",
+                    "Ready for 3-way matching and ledger sync.",
                 ],
-                "conversion_callout": f"F-AP parsed this vendor bill in {duration_sec}s with 99.2% accuracy. Ready to automate all your incoming bills?",
+                "conversion_callout": f"F-AP parsed your uploaded invoice in {duration_sec}s. Ready to automate all incoming bills?",
             }
+        except HTTPException:
+            raise
         except Exception as e:
-            logger.warning(f"Live Gemini extraction notice in public sandbox ({e}). Falling back to calibrated reference parser.")
+            logger.warning(f"Live AI extraction failed in public sandbox for '{file_name}': {e}")
+            raise HTTPException(
+                status_code=422,
+                detail=f"Could not extract structured invoice fields from '{file_name}'. Ensure the file is a clear PDF or image invoice ({str(e)[:120]}).",
+            )
 
-    # Curated Real-World Reference Samples (Ghacem Cement, TotalEnergies Fuel, Bollore Logistics)
-    sample_key = (sample_key or "cement").lower()
-    
-    if "fuel" in sample_key or "total" in sample_key or "petrol" in sample_key:
+    # Interactive Global Reference Samples
+    sample_key = (sample_key or "supply").lower()
+
+    if "fuel" in sample_key or "cloud" in sample_key or "saas" in sample_key or "total" in sample_key:
         return {
             "success": True,
-            "vendor_name": "TotalEnergies Marketing Ghana PLC",
-            "vendor_tin": "C0002991044",
-            "bill_number": "TEG-INV-88912",
+            "is_live_upload": False,
+            "vendor_name": "Atlas Cloud Infrastructure Ltd",
+            "vendor_tin": "VAT-849201442",
+            "bill_number": "ACL-INV-88912",
             "bill_date": "2026-11-26",
-            "currency": "GHS",
-            "subtotal_ghs": 6416.43,
+            "currency": "USD",
+            "subtotal_ghs": 3420.00,
             "tax_breakdown": {
-                "VAT (15%)": 962.46,
-                "NHIL (2.5%)": 160.41,
-                "GETFund (2.5%)": 160.41,
-                "COVID-19 Levy (1%)": 64.16,
+                "VAT / Sales Tax (10%)": 342.00,
             },
-            "total_tax_ghs": 1347.44,
-            "total_amount_ghs": 7763.87,
+            "total_tax_ghs": 342.00,
+            "total_amount_ghs": 3762.00,
             "wht_applicable": False,
             "wht_amount_ghs": 0.0,
-            "net_payable_ghs": 7763.87,
+            "net_payable_ghs": 3762.00,
             "line_items": [
                 {
-                    "item_description": "Super XP Ron 95 Petrol (Haulage Fleet Tank)",
-                    "quantity": 340.5,
-                    "unit_rate": 14.85,
-                    "line_total": 5056.43,
-                    "tax_rate": 0.21,
-                    "audit_status": "NPA Price Cap Verified",
+                    "item_description": "Production Compute Cluster (Reserved 12-Month)",
+                    "quantity": 12.0,
+                    "unit_rate": 210.00,
+                    "line_total": 2520.00,
+                    "tax_rate": 0.10,
+                    "audit_status": "Contract Rate Verified",
                 },
                 {
-                    "item_description": "Total Rubia TIR 7400 15W-40 Engine Oil",
-                    "quantity": 2.0,
-                    "unit_rate": 680.00,
-                    "line_total": 1360.00,
-                    "tax_rate": 0.21,
+                    "item_description": "Managed Object Storage & Encrypted Backups",
+                    "quantity": 1.0,
+                    "unit_rate": 900.00,
+                    "line_total": 900.00,
+                    "tax_rate": 0.10,
                     "audit_status": "Account 60020 Auto-Mapped",
                 },
             ],
-            "confidence_score": 99.1,
-            "processing_seconds": 3.8,
+            "confidence_score": 99.3,
+            "processing_seconds": 3.4,
             "audit_notes": [
-                "Vehicle registration GT-4412-24 captured in audit metadata.",
-                "National Petroleum Authority (NPA) price cap ceiling verified.",
-                "Automatic duplicate receipt check: 0 previous instances.",
+                "Vendor bank IBAN/routing verified against Approved Vendor Master.",
+                "Automatic duplicate invoice check: 0 previous instances.",
+                "Cost center allocation mapped to Cloud Operations.",
             ],
-            "conversion_callout": "F-AP parsed this crumpled thermal fuel slip in 3.8s. Start your 14-day free pilot.",
+            "conversion_callout": "F-AP parsed this infrastructure bill in 3.4s. Start your 14-day free pilot.",
         }
     elif "logistics" in sample_key or "freight" in sample_key or "bollore" in sample_key:
         return {
             "success": True,
-            "vendor_name": "Bollore Africa Logistics Ghana",
-            "vendor_tin": "C0004128911",
-            "bill_number": "BOL-ACC-2026-031",
+            "is_live_upload": False,
+            "vendor_name": "Meridian Global Freight & Forwarding",
+            "vendor_tin": "TAX-412891109",
+            "bill_number": "MGF-2026-031",
             "bill_date": "2026-11-27",
-            "currency": "GHS",
+            "currency": "USD",
             "subtotal_ghs": 5950.00,
             "tax_breakdown": {
-                "VAT (15%)": 892.50,
-                "NHIL (2.5%)": 148.75,
-                "GETFund (2.5%)": 148.75,
-                "COVID-19 Levy (1%)": 59.50,
+                "Standard VAT / GST (15%)": 892.50,
             },
-            "total_tax_ghs": 1249.50,
-            "total_amount_ghs": 7199.50,
+            "total_tax_ghs": 892.50,
+            "total_amount_ghs": 6842.50,
             "wht_applicable": True,
-            "wht_amount_ghs": 446.25,
-            "net_payable_ghs": 6753.25,
+            "wht_amount_ghs": 297.50,
+            "net_payable_ghs": 6545.00,
             "line_items": [
                 {
-                    "item_description": "Port Clearance & Customs Examination (Tema Port)",
+                    "item_description": "International Port Clearance & Customs Brokerage",
                     "quantity": 1.0,
                     "unit_rate": 3400.00,
                     "line_total": 3400.00,
-                    "tax_rate": 0.21,
-                    "audit_status": "WHT 7.5% Services Flagged",
+                    "tax_rate": 0.15,
+                    "audit_status": "WHT 5% Services Applied",
                 },
                 {
-                    "item_description": "Container Demurrage & Terminal Handling (MPS Terminal 3)",
+                    "item_description": "Container Demurrage & Terminal Handling (3 Days)",
                     "quantity": 3.0,
                     "unit_rate": 850.00,
                     "line_total": 2550.00,
-                    "tax_rate": 0.21,
+                    "tax_rate": 0.15,
                     "audit_status": "Demurrage Rate Flagged",
                 },
             ],
             "confidence_score": 98.9,
-            "processing_seconds": 4.4,
+            "processing_seconds": 4.1,
             "audit_notes": [
                 "Demurrage alert: 3 days demurrage incurred; variance flagged for logistics controller.",
-                "Withholding Tax Act 896 compliance: 7.5% WHT deducted from gross service fees.",
-                "PO Match: Reconciled with Shipping Order #SO-MPS-441.",
+                "Withholding tax policy applied: 5% WHT deducted from gross service fees.",
+                "PO Match: Reconciled with Shipping Order #SO-441.",
             ],
-            "conversion_callout": "F-AP parsed this freight invoice and caught a GHS 2,550 demurrage variance in 4.4s.",
+            "conversion_callout": "F-AP parsed this freight invoice and caught a USD 2,550 demurrage variance in 4.1s.",
         }
     else:
-        # Default Cement sample
+        # Default Commercial Supply sample
         return {
             "success": True,
-            "vendor_name": "Ghacem Limited (Tema Depot)",
-            "vendor_tin": "C0001889241",
-            "bill_number": "GHA-2026-90412",
+            "is_live_upload": False,
+            "vendor_name": "Northstar Industrial Supply Co.",
+            "vendor_tin": "EIN-94-1889241",
+            "bill_number": "NIS-2026-90412",
             "bill_date": "2026-11-24",
-            "currency": "GHS",
-            "subtotal_ghs": 22800.00,
+            "currency": "USD",
+            "subtotal_ghs": 12400.00,
             "tax_breakdown": {
-                "VAT (15%)": 3420.00,
-                "NHIL (2.5%)": 570.00,
-                "GETFund (2.5%)": 570.00,
-                "COVID-19 Levy (1%)": 228.00,
+                "VAT / Sales Tax (10%)": 1240.00,
             },
-            "total_tax_ghs": 4788.00,
-            "total_amount_ghs": 27588.00,
+            "total_tax_ghs": 1240.00,
+            "total_amount_ghs": 13640.00,
             "wht_applicable": True,
-            "wht_amount_ghs": 684.00,
-            "net_payable_ghs": 26904.00,
+            "wht_amount_ghs": 372.00,
+            "net_payable_ghs": 13268.00,
             "line_items": [
                 {
-                    "item_description": "Ghacem Extra Rapid Cement 50kg (Grade 42.5N)",
+                    "item_description": "Bulk Packaging Pallets (Grade A Export)",
                     "quantity": 200.0,
-                    "unit_rate": 105.00,
-                    "line_total": 21000.00,
-                    "tax_rate": 0.21,
+                    "unit_rate": 53.00,
+                    "line_total": 10600.00,
+                    "tax_rate": 0.10,
                     "audit_status": "Contract Price Verified",
                 },
                 {
-                    "item_description": "Delivery & Haulage Freight (Tema Depot to Spintex Site)",
+                    "item_description": "Scheduled Warehouse Freight & Delivery",
                     "quantity": 1.0,
                     "unit_rate": 1800.00,
                     "line_total": 1800.00,
-                    "tax_rate": 0.21,
+                    "tax_rate": 0.10,
                     "audit_status": "Waybill Verified",
                 },
             ],
             "confidence_score": 99.4,
-            "processing_seconds": 4.1,
+            "processing_seconds": 3.9,
             "audit_notes": [
-                "GRA Statutory e-VAT verified across all 4 statutory tax levies.",
-                "Catalog Match: Unit rate GHS 105.00 matches negotiated contract rate with Ghacem Depot.",
-                "3-Way Matching: Reconciles with Purchase Order #PO-2026-GHACEM-88.",
+                "Vendor tax ID & invoice totals verified across all line items.",
+                "Catalog Match: Unit rate USD 53.00 matches negotiated contract rate.",
+                "3-Way Matching: Reconciles with Purchase Order #PO-2026-88.",
             ],
-            "conversion_callout": "F-AP parsed this 200-bag cement delivery bill in 4.1s. Start your 14-day free pilot.",
+            "conversion_callout": "F-AP parsed this 200-unit wholesale delivery bill in 3.9s. Start your 14-day free pilot.",
         }
 
 
@@ -1144,12 +1199,24 @@ async def get_landing_config(
         db.commit()
         db.refresh(cfg)
     else:
-        # Check if database row 1 still contains legacy pricing tiers or old headline
+        # Check if database row 1 still contains legacy pricing tiers, old headline, or legacy regional/WhatsApp/Gemini copy
         tiers = cfg.pricing_tiers or []
+        faq_str = str(cfg.faq_items or "")
+        tiers_str = str(tiers)
         has_legacy_tiers = any(t.get("id") in ("business", "growth") for t in tiers) or not any(t.get("id") == "f-ap" for t in tiers)
         has_legacy_hl = "Autonomous Anti-Fraud" not in (cfg.hero_headline or "")
-        if has_legacy_tiers or has_legacy_hl:
-            logger.info("Auto-migrating legacy LandingPageConfig row 1 to modern F-AP Commercial Readiness defaults...")
+        has_regional_or_whatsapp = (
+            "Africa" in (cfg.hero_badge or "")
+            or "Africa" in (cfg.hero_subheadline or "")
+            or "Ghana" in (cfg.hero_subheadline or "")
+            or "Act 896" in faq_str
+            or "WhatsApp" in faq_str
+            or "WhatsApp" in tiers_str
+            or "Gemini" in faq_str
+            or "Gemini" in (cfg.hero_subheadline or "")
+        )
+        if has_legacy_tiers or has_legacy_hl or has_regional_or_whatsapp:
+            logger.info("Auto-migrating legacy LandingPageConfig row 1 to globalized F-AP defaults...")
             default_cfg = LandingPageConfig(id=1)
             cfg.hero_badge = default_cfg.hero_badge
             cfg.hero_headline = default_cfg.hero_headline

@@ -249,6 +249,12 @@ class PaystackService:
             ).first()
             if agent_rec:
                 agent_rec.is_active = True
+                agent_rec.billing_cycle = "MONTHLY"
+                agent_rec.billing_period_start = now
+                agent_rec.billing_period_end = now + timedelta(days=30)
+                agent_rec.deactivated_at = None
+                agent_rec.monthly_rate_ghs = float(amount_ghs or 500.0)
+                agent_rec.prorated_credit_ghs = 0.0
                 agent_rec.updated_at = now
                 db.add(agent_rec)
 

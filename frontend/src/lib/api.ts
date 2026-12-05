@@ -2526,17 +2526,17 @@ export const DEFAULT_LANDING_CONFIG: LandingPageConfig = {
   announcement_text: '🚀 Live: Multi-Pipeline Ingestion with Automatic Zoho & QuickBooks Reconciliation.',
   announcement_link: '#how-it-works',
 
-  hero_badge: 'Autonomous AI Accounting Agents Fleet for West Africa',
+  hero_badge: 'Autonomous AI Accounting Agents Fleet for Modern Finance Teams',
   hero_headline: 'Autonomous Anti-Fraud AP & Accounting Agents for Modern Enterprises.',
   hero_subheadline:
-    'S4 Automations deploys dedicated autonomous accounting agents into your finance workflow. The Forwarding Accounts Payable (F-AP) Agent intercepts supplier bills via email and Telegram, verifies bank accounts against your approved master, calculates Ghana WHT (Act 896), and posts verified draft bills into Zoho Books, QuickBooks, and Odoo.',
+    'S4 Automations deploys dedicated autonomous accounting agents into your finance workflow. The Forwarding Accounts Payable (F-AP) Agent intercepts supplier bills via email and Telegram, verifies bank accounts against your approved master, applies configurable tax and withholding rules, and posts verified draft bills into Zoho Books, QuickBooks, Xero, Wave, and Sage.',
   hero_primary_cta_text: 'Start 14-Day Free F-AP Pilot',
   hero_primary_cta_action: 'lead_modal',
   hero_secondary_cta_text: 'Explore the Agents Fleet',
   hero_secondary_cta_action: '#how-it-works',
   hero_highlights: [
     'Bank Fraud & Compromise Interception',
-    'Ghana Statutory WHT Engine (Act 896)',
+    'Configurable Tax & Withholding Engine',
     '1-Tap Mobile Controller Approvals',
   ],
 
@@ -2564,27 +2564,27 @@ export const DEFAULT_LANDING_CONFIG: LandingPageConfig = {
     {
       question: 'How does the F-AP Agent prevent bank account fraud and Business Email Compromise?',
       answer:
-        "Every vendor bill received via email or Telegram is checked against your organization's Approved Vendor Master. If an invoice contains bank details or Mobile Money numbers differing from your approved records, the agent immediately holds the bill and alerts your controller via mobile before anything reaches your accounting ledger.",
+        "Every vendor bill received via email or Telegram is checked against your organization's Approved Vendor Master. If an invoice contains bank or remittance details differing from your approved records, the agent immediately holds the bill and alerts your controller via Telegram and email before anything reaches your accounting ledger.",
     },
     {
-      question: 'How does the agent calculate Ghana Withholding Tax (WHT) under Act 896?',
+      question: 'How does the agent handle Withholding Tax (WHT), VAT/GST, and multi-jurisdiction tax rules?',
       answer:
-        'The F-AP Agent automatically identifies whether the transaction represents goods (3%), services (5%), or exempt supplies, deducts the statutory withholding amount from the draft bill in Zoho Books or QuickBooks, and generates a monthly GRA WHT Return Schedule for portal filing.',
+        'The F-AP Agent automatically extracts indirect taxes (VAT, GST, Sales Tax) and applies your client-configured withholding tax rules for goods, services, or exempt supplies, posting accurate tax lines directly into Zoho Books, QuickBooks, Xero, Wave, or Sage and exporting audit-ready tax schedules.',
     },
     {
       question: 'Do our suppliers need to install an app or log into a portal?',
       answer:
-        'No. Suppliers simply email invoices to your dedicated agent mailbox (e.g. company.f-ap@agents.service4gh.com) or send bill files to our verified Telegram bot. The agent autonomously extracts and processes the bills.',
+        'No. Suppliers simply email invoices to your dedicated agent mailbox (e.g. company.f-ap@agents.service4gh.com) or send bill photos to our verified Telegram bot. The agent autonomously extracts and processes the bills.',
     },
     {
-      question: 'Can we sync our existing vendors directly from Zoho Books or QuickBooks?',
+      question: 'Can we sync our existing vendors directly from Zoho Books, QuickBooks, or Xero?',
       answer:
-        'Yes. With 1 click, S4 pulls your active vendor directory from Zoho Books or QuickBooks into your master table, highlighting any suppliers that need remittance bank accounts configured.',
+        'Yes. With 1 click, S4 pulls your active vendor directory from your connected cloud accounting platform into your master table, highlighting any suppliers that need remittance bank accounts configured.',
     },
     {
       question: 'How much does the F-AP Agent cost after the 14-day free pilot?',
       answer:
-        'Pricing is flat and transparent at GHS 500 / month per entity, which includes 500 processed bills, full bank fraud verification, Ghana WHT calculations, email and Telegram bot ingestion, and mobile approvals.',
+        'Pricing is flat and transparent at GHS 500 / month per entity, which includes 500 processed bills, full bank fraud verification, automated tax calculations, email and Telegram bot ingestion, and mobile approvals.',
     },
   ],
 
@@ -2592,7 +2592,7 @@ export const DEFAULT_LANDING_CONFIG: LandingPageConfig = {
     {
       id: 'f-ap',
       title: 'Forwarding Accounts Payable (F-AP) Agent',
-      subtitle: 'Autonomous anti-fraud AP agent: vendor bill OCR, bank fraud verification, Ghana WHT calculations & 1-tap mobile sign-off.',
+      subtitle: 'Autonomous anti-fraud AP agent: vendor bill OCR, bank fraud verification, automated tax rules & 1-tap mobile sign-off.',
       price_display: 'GHS 500',
       period: '/ month per entity',
       badge: 'Flagship Anti-Fraud Agent',
@@ -2601,8 +2601,8 @@ export const DEFAULT_LANDING_CONFIG: LandingPageConfig = {
         'Up to 500 vendor bills / month',
         'Approved Vendor Master Anti-Fraud Bank Check',
         'Business Email Compromise (BEC) Interception',
-        'Ghana GRA WHT (3%, 5%, 7.5%) Deduction',
-        '1-Click Monthly GRA WHT Schedule CSV Export',
+        'Configurable Tax & Withholding Deduction',
+        '1-Click Monthly Tax Schedule CSV Export',
         'Dedicated Virtual Mailbox & Telegram Bot',
         '1-Tap Mobile Controller Approvals',
       ],
@@ -4311,6 +4311,49 @@ export async function activateStockAgentForClient(
     body: JSON.stringify(payload || {}),
   });
   return handleResponse(res, 'Activate stock agent for client');
+}
+
+export async function deactivateClientAgent(
+  clientId: string,
+  agentId: string
+): Promise<{
+  success: boolean;
+  message: string;
+  agent_id: string;
+  is_active: boolean;
+  deactivated_at: string;
+  billing: {
+    billing_cycle: string;
+    period_start: string;
+    period_end: string;
+    total_cycle_days: number;
+    remaining_days: number;
+    prorated_credit_ghs: number;
+  };
+  agents: IngestionPipeline[];
+}> {
+  const res = await resilientFetch(`/api/v1/clients/${encodeURIComponent(clientId)}/agents/${encodeURIComponent(agentId)}/deactivate`, {
+    method: 'POST',
+    headers: getAuthHeaders(),
+  });
+  return handleResponse(res, `Deactivate agent ${agentId}`);
+}
+
+export async function reactivateClientAgent(
+  clientId: string,
+  agentId: string
+): Promise<{
+  success: boolean;
+  message: string;
+  agent_id: string;
+  is_active: boolean;
+  agents: IngestionPipeline[];
+}> {
+  const res = await resilientFetch(`/api/v1/clients/${encodeURIComponent(clientId)}/agents/${encodeURIComponent(agentId)}/reactivate`, {
+    method: 'POST',
+    headers: getAuthHeaders(),
+  });
+  return handleResponse(res, `Reactivate agent ${agentId}`);
 }
 
 

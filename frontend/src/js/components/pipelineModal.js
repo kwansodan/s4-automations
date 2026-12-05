@@ -15,7 +15,7 @@ export function renderPipelineModal(container) {
         </div>
 
         <p style="font-size: 0.88rem; color: var(--text-muted); margin-bottom: 1.25rem;">
-          This initiates the Inngest workflow: discovers client folders in Google Drive, runs Gemini 3.6 Flash structured extraction on handwritten slips, updates the review workbook, and archives processed files.
+          This initiates the Inngest workflow: discovers client folders in Google Drive, runs AI Vision structured extraction on handwritten slips, updates the review workbook, and archives processed files.
         </p>
 
         <div class="form-group">

@@ -257,7 +257,7 @@ export const PipelineModal: React.FC = () => {
           </div>
 
           <div className="bg-[#F0F9FF] border border-[#BAE6FD] rounded-xl p-3 text-[11px] text-[#0284C7]">
-            💡 The pipeline will scan Google Drive for handwritten slips, execute Gemini 3.6 Flash structured JSON extraction, and append new line-items to Google Sheets Tab 1 & Tab 2.
+            💡 The pipeline will scan Google Drive for handwritten slips, execute AI Vision structured JSON extraction, and append new line-items to Google Sheets Tab 1 & Tab 2.
           </div>
 
           <div className="flex justify-end gap-2 pt-3 border-t border-[#E2E8F0]">

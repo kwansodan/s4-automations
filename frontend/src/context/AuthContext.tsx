@@ -172,6 +172,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
   }, [authState.token]);
 
+  const clearTenantLocalStorage = () => {
+    if (typeof localStorage === 'undefined') return;
+    try {
+      localStorage.removeItem('S4_CLIENTS_LIST');
+      localStorage.removeItem('S4_ACTIVE_CLIENT');
+      localStorage.removeItem('S4_WIZARD_DRAFT');
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('S4_PIPELINES_')) {
+          keysToRemove.push(k);
+        }
+      }
+      keysToRemove.forEach((k) => localStorage.removeItem(k));
+    } catch {}
+  };
+
   const login = (token: string, user: AuthUser) => {
     const sanitizedUser = { ...user };
     if (sanitizedUser.email?.toLowerCase() === 's4bookkeeping@service4gh.com') {
@@ -179,6 +196,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       sanitizedUser.is_org_admin = true;
       sanitizedUser.role = 'admin';
     }
+    clearTenantLocalStorage();
     localStorage.setItem('S4_AUTH_TOKEN', token);
     localStorage.setItem('S4_AUTH_USER', JSON.stringify(sanitizedUser));
     localStorage.removeItem('S4_IMPERSONATE_ORG_ID');
@@ -195,6 +213,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const logout = () => {
+    clearTenantLocalStorage();
     localStorage.removeItem('S4_AUTH_TOKEN');
     localStorage.removeItem('S4_AUTH_USER');
     localStorage.removeItem('S4_IMPERSONATE_ORG_ID');

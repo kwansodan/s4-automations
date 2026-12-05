@@ -18,9 +18,9 @@ def test_public_sandbox_ocr_cement_sample():
     assert res.status_code == 200
     data = res.json()
     assert data["success"] is True
-    assert "Ghacem" in data["vendor_name"]
+    assert "Northstar" in data["vendor_name"]
     assert data["subtotal_ghs"] > 0
-    assert "VAT (15%)" in data["tax_breakdown"]
+    assert "VAT / Sales Tax (10%)" in data["tax_breakdown"]
     assert data["total_amount_ghs"] > data["subtotal_ghs"]
     assert len(data["line_items"]) >= 2
     assert "F-AP parsed this" in data["conversion_callout"]
@@ -32,9 +32,9 @@ def test_public_sandbox_ocr_fuel_sample():
     assert res.status_code == 200
     data = res.json()
     assert data["success"] is True
-    assert "TotalEnergies" in data["vendor_name"]
-    assert data["subtotal_ghs"] == 6416.43
-    assert data["total_amount_ghs"] == 7763.87
+    assert "Atlas Cloud" in data["vendor_name"]
+    assert data["subtotal_ghs"] == 3420.0
+    assert data["total_amount_ghs"] == 3762.0
     assert data["processing_seconds"] > 0
 
 
@@ -44,7 +44,7 @@ def test_public_sandbox_ocr_logistics_sample():
     assert res.status_code == 200
     data = res.json()
     assert data["success"] is True
-    assert "Bollore" in data["vendor_name"]
+    assert "Meridian Global Freight" in data["vendor_name"]
     assert data["wht_applicable"] is True
     assert data["wht_amount_ghs"] > 0
 

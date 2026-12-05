@@ -17,6 +17,8 @@ import {
   triggerAgentHeartbeat,
   fetchAvailableClientAgents,
   activateStockAgentForClient,
+  deactivateClientAgent,
+  reactivateClientAgent,
   createCheckoutSession,
 } from '../../../lib/api';
 import type {
@@ -398,6 +400,44 @@ export const ClientPipelinesTab: React.FC = () => {
     addLog('success', `Saved autonomous agent: "${pipelineData.name}"`);
   };
 
+  const [togglingAgentId, setTogglingAgentId] = useState<string | null>(null);
+
+  const handleToggleAgentActive = async (pipe: IngestionPipeline) => {
+    if (!currentClient?.id) return;
+    const currentlyActive = pipe.is_active !== false;
+    if (currentlyActive) {
+      const confirmed = confirm(
+        `Deactivate "${pipe.name}" for ${currentClient.name}?\n\n` +
+          `When deactivated:\n` +
+          `- The agent will stop responding to inbound Emails, Telegram messages, and Google Drive uploads.\n` +
+          `- Any remaining unused days in the active billing cycle will be credited pro-rata to your subscriber account.`
+      );
+      if (!confirmed) return;
+    }
+
+    setTogglingAgentId(pipe.id);
+    try {
+      if (currentlyActive) {
+        const res = await deactivateClientAgent(currentClient.id, pipe.id);
+        const creditNote =
+          res.billing?.prorated_credit_ghs > 0
+            ? ` Pro-rata credit applied: GHS ${res.billing.prorated_credit_ghs.toFixed(2)} (${res.billing.remaining_days} unused days).`
+            : '';
+        addLog('info', `${res.message}${creditNote}`);
+      } else {
+        const res = await reactivateClientAgent(currentClient.id, pipe.id);
+        addLog('success', res.message);
+      }
+      await refreshClients();
+      await loadAvailableLibrary();
+    } catch (err: any) {
+      addLog('error', `Failed updating agent status: ${err.message}`);
+      alert(`Could not update agent status: ${err.message}`);
+    } finally {
+      setTogglingAgentId(null);
+    }
+  };
+
   const handleDeletePipelineSubmit = async (pipelineId: string, pipelineName: string) => {
     if (!confirm(`Are you sure you want to delete agent "${pipelineName}"?`)) return;
     try {
@@ -667,15 +707,6 @@ export const ClientPipelinesTab: React.FC = () => {
               <span>Knowledge Studio ({knowledgeSummary?.active_count || knowledgeEntries.length})</span>
             </button>
           </div>
-
-          <button
-            type="button"
-            onClick={() => handleOpenNewPipeline('AR')}
-            className="flex items-center gap-2 bg-gradient-to-r from-sky-600 to-indigo-600 hover:from-sky-500 hover:to-indigo-500 text-white text-xs font-bold px-4 py-2 rounded-xl shadow-lg shadow-sky-600/25 transition cursor-pointer shrink-0"
-          >
-            <Plus className="w-4 h-4" />
-            <span>New Accounting Agent</span>
-          </button>
         </div>
       </div>
 
@@ -757,6 +788,34 @@ export const ClientPipelinesTab: React.FC = () => {
                         <div className="flex items-center gap-1.5">
                           <button
                             type="button"
+                            onClick={() => handleToggleAgentActive(pipe)}
+                            disabled={togglingAgentId === pipe.id}
+                            className={`px-2.5 py-1 rounded-lg text-xs font-semibold border flex items-center gap-1 transition cursor-pointer disabled:opacity-50 ${
+                              pipe.is_active !== false
+                                ? 'bg-amber-950/60 hover:bg-amber-900/70 text-amber-300 border-amber-500/30'
+                                : 'bg-emerald-950/60 hover:bg-emerald-900/70 text-emerald-300 border-emerald-500/30'
+                            }`}
+                            title={
+                              pipe.is_active !== false
+                                ? 'Deactivate agent (stops Email, Telegram, and Google Drive triggers and credits unused billing cycle days)'
+                                : 'Reactivate agent'
+                            }
+                          >
+                            {pipe.is_active !== false ? (
+                              <ToggleRight className="w-3.5 h-3.5 text-amber-400" />
+                            ) : (
+                              <ToggleLeft className="w-3.5 h-3.5 text-emerald-400" />
+                            )}
+                            <span>
+                              {togglingAgentId === pipe.id
+                                ? 'Updating...'
+                                : pipe.is_active !== false
+                                ? 'Deactivate'
+                                : 'Reactivate'}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => handleOpenEditPipeline(pipe, 2)}
                             className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 flex items-center gap-1.5 transition cursor-pointer"
                             title="Configure Agent Ingestion & Channels"
@@ -776,13 +835,18 @@ export const ClientPipelinesTab: React.FC = () => {
                       </div>
 
                       {/* Agent Title */}
-                      <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                      <h3 className="text-sm font-bold text-white flex items-center gap-2 flex-wrap">
                         <span
                           className={`w-2.5 h-2.5 rounded-full ${
                             pipe.is_active !== false ? 'bg-emerald-400 shadow-[0_0_8px_#34d399]' : 'bg-slate-500'
                           }`}
                         />
                         <span>{pipe.name}</span>
+                        {pipe.is_active === false && (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-950/70 text-rose-300 border border-rose-500/30">
+                            Deactivated
+                          </span>
+                        )}
                       </h3>
 
                       {/* Dedicated Agent Identity Box */}

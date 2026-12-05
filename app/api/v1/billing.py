@@ -695,9 +695,57 @@ async def get_client_billing_status(
         {"id": "scale", "name": "Scale AP", "allowance": 2500, "price_ghs": 4200.0, "description": "Up to 2,500 vendor bills/month with multi-currency and vendor statement reconciliation."},
     ]
 
+    # Include per-agent billing cycle & deactivation summary for this client or organization
+    from app.models.db_models import AccountingAgent
+    org_id_for_agents = quota.get("organization_id")
+    is_direct_client = db.get(ClientOrganization, client_or_org_id) is not None
+    if is_direct_client:
+        agent_rows = db.exec(
+            select(AccountingAgent).where(
+                AccountingAgent.client_id == client_or_org_id,
+                AccountingAgent.is_stock_template == False,
+            )
+        ).all()
+    elif org_id_for_agents:
+        client_ids = [
+            c.id
+            for c in db.exec(select(ClientOrganization).where(ClientOrganization.organization_id == org_id_for_agents)).all()
+        ]
+        agent_rows = (
+            db.exec(
+                select(AccountingAgent).where(
+                    AccountingAgent.client_id.in_(client_ids),
+                    AccountingAgent.is_stock_template == False,
+                )
+            ).all()
+            if client_ids
+            else []
+        )
+    else:
+        agent_rows = []
+
+    agent_subscriptions = [
+        {
+            "agent_id": a.id,
+            "client_id": a.client_id,
+            "name": a.name,
+            "template_id": a.template_id,
+            "section": a.section,
+            "is_active": bool(a.is_active),
+            "billing_cycle": a.billing_cycle or "MONTHLY",
+            "billing_period_start": a.billing_period_start.isoformat() if a.billing_period_start else None,
+            "billing_period_end": a.billing_period_end.isoformat() if a.billing_period_end else None,
+            "deactivated_at": a.deactivated_at.isoformat() if a.deactivated_at else None,
+            "monthly_rate_ghs": float(a.monthly_rate_ghs or 500.0),
+            "prorated_credit_ghs": float(a.prorated_credit_ghs or 0.0),
+        }
+        for a in agent_rows
+    ]
+
     return {
         "status": "success",
         "quota": quota,
+        "agent_subscriptions": agent_subscriptions,
         "booster_options": boosters,
         "available_plans": plans,
     }

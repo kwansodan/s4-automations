@@ -1607,7 +1607,7 @@ export const PipelineSetupWizardModal: React.FC<PipelineSetupWizardModalProps> =
                         className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-purple-500"
                       />
                       <span className="text-[10px] text-slate-500 mt-0.5 block">
-                        Ghana GRA standard corporate rate is 25.0% (Act 896).
+                        Default statutory corporate income tax rate for your jurisdiction (e.g. 25.0%).
                       </span>
                     </div>
 
@@ -1789,7 +1789,7 @@ export const PipelineSetupWizardModal: React.FC<PipelineSetupWizardModalProps> =
                   </div>
 
                   <p className="text-[11px] text-slate-400 leading-relaxed">
-                    Configure anti-fraud safeguards, approved vendor master bank matching strictness, Ghana GRA Withholding Tax (Act 896), and duplicate bill detection window for this client.
+                    Configure anti-fraud safeguards, approved vendor master bank matching strictness, configurable Withholding Tax (WHT), and duplicate bill detection window for this client.
                   </p>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
@@ -1807,7 +1807,7 @@ export const PipelineSetupWizardModal: React.FC<PipelineSetupWizardModalProps> =
                         <option value="DISABLED">Disabled (Bypass bank account verification)</option>
                       </select>
                       <span className="text-[10px] text-slate-500 mt-0.5 block">
-                        Cross-checks invoice bank and MoMo against approved vendor master.
+                        Cross-checks invoice bank and payment details against approved vendor master.
                       </span>
                     </div>
 
@@ -1850,7 +1850,7 @@ export const PipelineSetupWizardModal: React.FC<PipelineSetupWizardModalProps> =
 
                     <div>
                       <label className="block text-[11px] font-medium text-slate-300 mb-1">
-                        Max Autopilot Auto-Approval (GHS)
+                        Max Autopilot Auto-Approval Amount
                       </label>
                       <input
                         type="number"
@@ -1877,7 +1877,7 @@ export const PipelineSetupWizardModal: React.FC<PipelineSetupWizardModalProps> =
                           className="rounded border-slate-700 bg-slate-900 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
                         />
                         <label htmlFor="ap-wht-toggle" className="text-xs font-medium text-slate-200 cursor-pointer">
-                          Ghana Withholding Tax (WHT) Automation (Act 896)
+                          Withholding Tax (WHT) Automation
                         </label>
                       </div>
                       <span className="text-[10px] text-emerald-400 font-mono">
@@ -2549,7 +2549,7 @@ export const PipelineSetupWizardModal: React.FC<PipelineSetupWizardModalProps> =
                       </span>
                     </div>
                     <p className="text-slate-300 text-[11px] leading-relaxed">
-                      Vendors, suppliers, and internal staff can forward invoices directly to this dedicated mailbox. Inbound attachments (PDF and image) are instantly parsed by Gemini OCR and checked against your anti-fraud vendor master.
+                      Vendors, suppliers, and internal staff can forward invoices directly to this dedicated mailbox. Inbound attachments (PDF and image) are instantly parsed by AI Vision OCR and checked against your anti-fraud vendor master.
                     </p>
                     <div className="p-2.5 bg-slate-950 border border-slate-700/80 rounded-lg font-mono text-xs text-sky-300 break-all flex items-center justify-between shadow-inner">
                       <span className="font-bold">
@@ -2646,7 +2646,7 @@ export const PipelineSetupWizardModal: React.FC<PipelineSetupWizardModalProps> =
                       </span>
                     </div>
                     <p className="text-slate-300 text-[11px] leading-relaxed">
-                      Suppliers, accountants, site managers, and controllers can forward vendor invoice PDFs, photo receipts, or Mobile Money payment alerts directly to this Telegram bot or group. Inbound documents are instantly processed by Gemini OCR and checked against your approved vendor master.
+                      Suppliers, accountants, site managers, and controllers can forward vendor invoice PDFs, photo receipts, or payment alerts directly to this Telegram bot or group. Inbound documents are instantly processed by AI Vision OCR and checked against your approved vendor master.
                     </p>
 
                     {/* Step-by-Step Telegram Setup Guide Card */}
@@ -3105,7 +3105,7 @@ export const PipelineSetupWizardModal: React.FC<PipelineSetupWizardModalProps> =
                       </div>
                     </div>
 
-                    {/* 2. Ghana GRA Statutory WHT */}
+                    {/* 2. Statutory WHT */}
                     <div className="p-3 rounded-xl bg-slate-900/80 border border-slate-800 space-y-2 text-xs">
                       <div className="flex items-center justify-between">
                         <span className="font-semibold text-white flex items-center gap-1.5 text-[11px]">
@@ -3113,7 +3113,7 @@ export const PipelineSetupWizardModal: React.FC<PipelineSetupWizardModalProps> =
                           <span>2. Statutory Taxes &amp; WHT</span>
                         </span>
                         <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-sky-950 text-sky-300 border border-sky-600/40">
-                          {apWhtApplicable ? 'Act 896 Active' : 'WHT Disabled'}
+                          {apWhtApplicable ? 'WHT Active' : 'WHT Disabled'}
                         </span>
                       </div>
                       <div className="space-y-1 text-[11px] text-slate-300">

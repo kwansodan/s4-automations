@@ -129,6 +129,7 @@ def run_schema_migrations(active_engine: Engine):
         ("organizations", "storage_strategy", "VARCHAR DEFAULT 'platform_managed'"),
         ("organizations", "storage_credentials", f"{json_type} DEFAULT '{{}}'"),
         ("organizations", "accounting_connections", f"{json_type} DEFAULT '{{}}'"),
+        ("organizations", "billing_credit_balance_ghs", "FLOAT DEFAULT 0.0"),
 
         # clients table
         ("clients", "organization_id", "VARCHAR DEFAULT 's4_advisory'"),
@@ -194,6 +195,14 @@ def run_schema_migrations(active_engine: Engine):
         ("audit_logs", "actor_email", "VARCHAR DEFAULT 'system'"),
         ("audit_logs", "source_type", "VARCHAR DEFAULT 'system'"),
         ("audit_logs", "source_identifier", "VARCHAR"),
+
+        # accounting_agents table
+        ("accounting_agents", "billing_cycle", "VARCHAR DEFAULT 'MONTHLY'"),
+        ("accounting_agents", "billing_period_start", ts_type),
+        ("accounting_agents", "billing_period_end", ts_type),
+        ("accounting_agents", "deactivated_at", ts_type),
+        ("accounting_agents", "monthly_rate_ghs", "FLOAT DEFAULT 500.0"),
+        ("accounting_agents", "prorated_credit_ghs", "FLOAT DEFAULT 0.0"),
     ]
 
     # Execute in an isolated connection without relying on inspector.get_table_names()

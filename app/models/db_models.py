@@ -119,6 +119,7 @@ class Organization(SQLModel, table=True):
     monthly_documents_processed: int = Field(default=0, description="Documents processed in current billing cycle")
     topup_document_balance: int = Field(default=0, description="Active rollover booster top-up balance (Option 2)")
     topup_purchased_total: int = Field(default=0, description="Lifetime booster pack slips purchased")
+    billing_credit_balance_ghs: float = Field(default=0.0, description="Pro-rata billing credit balance from deactivated agent subscriptions")
     overage_rate_per_doc: float = Field(default=0.90, description="Overage rate per document")
     
     # Billing Contacts
@@ -488,10 +489,10 @@ class LandingPageConfig(SQLModel, table=True):
     announcement_link: Optional[str] = Field(default="#how-it-works")
 
     # Hero Section
-    hero_badge: str = Field(default="Autonomous AI Accounting Agents Fleet for West Africa")
+    hero_badge: str = Field(default="Autonomous AI Accounting Agents Fleet for Modern Finance Teams")
     hero_headline: str = Field(default="Autonomous Anti-Fraud AP & Accounting Agents for Modern Enterprises.")
     hero_subheadline: str = Field(
-        default="S4 Automations deploys dedicated autonomous accounting agents into your finance workflow. The Forwarding Accounts Payable (F-AP) Agent intercepts supplier bills via email and WhatsApp, verifies bank accounts against your approved master, calculates Ghana WHT (Act 896), and posts verified draft bills into Zoho Books, QuickBooks, and Odoo."
+        default="S4 Automations deploys dedicated autonomous accounting agents into your finance workflow. The Forwarding Accounts Payable (F-AP) Agent intercepts supplier bills via email and Telegram, verifies bank accounts against your approved master, applies configurable tax and withholding rules, and posts verified draft bills into Zoho Books, QuickBooks, Xero, Wave, and Sage."
     )
     hero_primary_cta_text: str = Field(default="Start 14-Day Free F-AP Pilot")
     hero_primary_cta_action: str = Field(default="lead_modal")
@@ -500,7 +501,7 @@ class LandingPageConfig(SQLModel, table=True):
     hero_highlights: List[str] = Field(
         default_factory=lambda: [
             "Bank Fraud & Compromise Interception",
-            "Ghana Statutory WHT Engine (Act 896)",
+            "Configurable Tax & Withholding Engine",
             "1-Tap Mobile Controller Approvals",
         ],
         sa_column=Column(JSON),
@@ -520,7 +521,7 @@ class LandingPageConfig(SQLModel, table=True):
     show_demo_modal: bool = Field(default=True)
     show_client_portal_link: bool = Field(default=True)
 
-    # WhatsApp & Quick Pilot
+    # Contact & Quick Pilot
     whatsapp_number: str = Field(default="233200000000")
     whatsapp_message: str = Field(default="Hi S4 Team, I'd like to test the Forwarding Accounts Payable (F-AP) Agent for my business.")
 
@@ -534,23 +535,23 @@ class LandingPageConfig(SQLModel, table=True):
         default_factory=lambda: [
             {
                 "question": "How does the F-AP Agent prevent bank account fraud and Business Email Compromise?",
-                "answer": "Every vendor bill received via email or WhatsApp is checked against your organization's Approved Vendor Master. If an invoice contains bank details or Mobile Money numbers differing from your approved records, the agent immediately holds the bill and alerts your controller via mobile before anything reaches your accounting ledger.",
+                "answer": "Every vendor bill received via email or Telegram is checked against your organization's Approved Vendor Master. If an invoice contains bank or remittance details differing from your approved records, the agent immediately holds the bill and alerts your controller via Telegram and email before anything reaches your accounting ledger.",
             },
             {
-                "question": "How does the agent calculate Ghana Withholding Tax (WHT) under Act 896?",
-                "answer": "The F-AP Agent automatically identifies whether the transaction represents goods (3%), services (5%), or exempt supplies, deducts the statutory withholding amount from the draft bill in Zoho Books or QuickBooks, and generates a monthly GRA WHT Return Schedule for portal filing.",
+                "question": "How does the agent handle Withholding Tax (WHT), VAT/GST, and multi-jurisdiction tax rules?",
+                "answer": "The F-AP Agent automatically extracts indirect taxes (VAT, GST, Sales Tax) and applies your client-configured withholding tax rules for goods, services, or exempt supplies, posting accurate tax lines directly into Zoho Books, QuickBooks, Xero, Wave, or Sage and exporting audit-ready tax schedules.",
             },
             {
                 "question": "Do our suppliers need to install an app or log into a portal?",
-                "answer": "No. Suppliers simply email invoices to your dedicated agent mailbox (e.g. company.f-ap@agents.service4gh.com) or send bill photos to our verified WhatsApp bot. The agent autonomously extracts and processes the bills.",
+                "answer": "No. Suppliers simply email invoices to your dedicated agent mailbox (e.g. company.f-ap@agents.service4gh.com) or send bill photos to our verified Telegram bot. The agent autonomously extracts and processes the bills.",
             },
             {
-                "question": "Can we sync our existing vendors directly from Zoho Books or QuickBooks?",
-                "answer": "Yes. With 1 click, S4 pulls your active vendor directory from Zoho Books or QuickBooks into your master table, highlighting any suppliers that need remittance bank accounts configured.",
+                "question": "Can we sync our existing vendors directly from Zoho Books, QuickBooks, or Xero?",
+                "answer": "Yes. With 1 click, S4 pulls your active vendor directory from your connected cloud accounting platform into your master table, highlighting any suppliers that need remittance bank accounts configured.",
             },
             {
                 "question": "How much does the F-AP Agent cost after the 14-day free pilot?",
-                "answer": "Pricing is flat and transparent at GHS 500 / month per entity, which includes 500 processed bills, full bank fraud verification, Ghana WHT calculations, email and WhatsApp bot ingestion, and mobile approvals.",
+                "answer": "Pricing is flat and transparent at GHS 500 / month per entity, which includes 500 processed bills, full bank fraud verification, automated tax calculations, email and Telegram bot ingestion, and mobile approvals.",
             },
         ],
         sa_column=Column(JSON),
@@ -562,7 +563,7 @@ class LandingPageConfig(SQLModel, table=True):
             {
                 "id": "f-ap",
                 "title": "Forwarding Accounts Payable (F-AP) Agent",
-                "subtitle": "Autonomous anti-fraud AP agent: vendor bill OCR, bank fraud verification, Ghana WHT calculations & 1-tap mobile sign-off.",
+                "subtitle": "Autonomous anti-fraud AP agent: vendor bill OCR, bank fraud verification, automated tax rules & 1-tap mobile sign-off.",
                 "price_display": "GHS 500",
                 "period": "/ month per entity",
                 "badge": "Flagship Anti-Fraud Agent",
@@ -571,9 +572,9 @@ class LandingPageConfig(SQLModel, table=True):
                     "Up to 500 vendor bills / month",
                     "Approved Vendor Master Anti-Fraud Bank Check",
                     "Business Email Compromise (BEC) Interception",
-                    "Ghana GRA WHT (3%, 5%, 7.5%) Deduction",
-                    "1-Click Monthly GRA WHT Schedule CSV Export",
-                    "Dedicated Virtual Mailbox & WhatsApp Bot",
+                    "Configurable Tax & Withholding Deduction",
+                    "1-Click Monthly Tax Schedule CSV Export",
+                    "Dedicated Virtual Mailbox & Telegram Bot",
                     "1-Tap Mobile Controller Approvals",
                 ],
                 "cta_text": "Start 14-Day Free Pilot",
@@ -612,7 +613,7 @@ class LandingPageConfig(SQLModel, table=True):
                     "Dedicated cloud ingestion workers",
                     "Custom ERP & database connectors",
                     "Dedicated account manager & 99.9% uptime SLA",
-                    "Priority WhatsApp & Slack channels",
+                    "Priority Telegram & Email support channels",
                 ],
                 "cta_text": "Contact Enterprise Team",
                 "cta_action": "whatsapp",
@@ -983,6 +984,12 @@ class AccountingAgent(SQLModel, table=True):
 
     # Operational State & Telemetry
     is_active: bool = Field(default=True, index=True)
+    billing_cycle: str = Field(default="MONTHLY", description="MONTHLY, ANNUALLY, TRIAL")
+    billing_period_start: Optional[datetime] = Field(default=None)
+    billing_period_end: Optional[datetime] = Field(default=None)
+    deactivated_at: Optional[datetime] = Field(default=None)
+    monthly_rate_ghs: float = Field(default=500.0)
+    prorated_credit_ghs: float = Field(default=0.0)
     total_runs_count: int = Field(default=0)
     last_run_at: Optional[datetime] = Field(default=None)
     last_run_status: Optional[str] = Field(default=None)
@@ -1002,7 +1009,7 @@ STOCK_AGENT_TEMPLATES: List[Dict[str, Any]] = [
         "short_name": "F-AP Agent",
         "section": "AP",
         "category": "Accounts Payable",
-        "description": "Autonomous vendor bill OCR parsing, 3-way PO matching, bank fraud detection, Ghana WHT deduction, and 1-tap mobile controller approvals.",
+        "description": "Autonomous vendor bill OCR parsing, 3-way PO matching, bank fraud detection, configurable withholding tax deduction, and 1-tap mobile controller approvals.",
         "icon": "Receipt",
         "badge": "Anti-Fraud AP",
         "capabilities": [
@@ -1010,8 +1017,8 @@ STOCK_AGENT_TEMPLATES: List[Dict[str, Any]] = [
             "Approved Vendor Master Anti-Fraud Bank Check",
             "Business Email Compromise (BEC) Interception",
             "Multi-Vector Duplicate Bill Prevention",
-            "Ghana GRA WHT (3%, 5%, 7.5%) Calculation",
-            "Direct Zoho / QuickBooks / Odoo Bill Posting",
+            "Configurable Tax & Withholding Calculation",
+            "Direct Zoho / QuickBooks / Xero / Wave / Sage Posting",
         ],
         "default_tools": [
             "process_and_post_vendor_invoice",
@@ -1021,7 +1028,7 @@ STOCK_AGENT_TEMPLATES: List[Dict[str, Any]] = [
         ],
         "requires_vendor_master": True,
         "default_autonomy": "semi_autonomous",
-        "suggested_channels": ["EMAIL", "TELEGRAM", "WHATSAPP"],
+        "suggested_channels": ["EMAIL", "TELEGRAM"],
         "ap_policy_config": {
             "vendor_bank_fraud_strictness": "STRICT_BLOCK",
             "wht_applicable": True,

@@ -1156,6 +1156,31 @@ class AgentCommsService:
         agent_id = str(agent.get("id") or "agent_default")
         agent_name = str(agent.get("name") or "Accounting Agent")
         section = str(agent.get("section") or "AR").upper()
+
+        # Enforce strict silence for deactivated agents across Email, Telegram, and external channels
+        is_agent_active = agent.get("is_active", agent.get("active", True))
+        try:
+            from app.models.db_models import AccountingAgent as _AA
+            db_ag = session.exec(
+                select(_AA).where(_AA.id == agent_id, _AA.client_id == client.id)
+            ).first()
+            if db_ag is not None:
+                is_agent_active = bool(db_ag.is_active)
+        except Exception:
+            pass
+
+        if is_agent_active is False:
+            logger.info(
+                f"Ignored {norm_channel} message for deactivated agent '{agent_name}' ({agent_id}) on client '{client.id}'."
+            )
+            return {
+                "success": False,
+                "status": "IGNORED_DEACTIVATED_AGENT",
+                "message": f"Agent '{agent_name}' is deactivated and does not respond to {norm_channel} messages.",
+                "agent_id": agent_id,
+                "client_id": client.id,
+            }
+
         clean_body = re.sub(r"^@[a-zA-Z0-9_\-.]+\s*", "", (body_text or "").strip()).strip()
         if not clean_body:
             clean_body = (body_text or "Status inquiry").strip()

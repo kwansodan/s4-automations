@@ -66,7 +66,50 @@ async def client_strategy_pipeline(ctx: inngest.Context, step: Optional[inngest.
     results: Dict[str, Any] = {}
 
     for c_id in target_client_ids:
-        logger.info(f"⚡ [Inngest Workflow] Running pipeline for client '{c_id}' ({target_month} {target_year})")
+        # Enforce strict silence if all agents for this client are deactivated
+        try:
+            from app.db.session import get_engine
+            from sqlmodel import Session, select
+            from app.models.db_models import AccountingAgent, ClientOrganization
+            from app.services.agent_comms_service import AgentCommsService
+
+            with Session(get_engine()) as session:
+                client_obj = session.get(ClientOrganization, c_id)
+                db_agents = session.exec(
+                    select(AccountingAgent).where(
+                        AccountingAgent.client_id == c_id,
+                        AccountingAgent.is_stock_template == False,
+                    )
+                ).all()
+                has_active_agent = False
+                if db_agents:
+                    has_active_agent = any(bool(a.is_active) for a in db_agents)
+                elif client_obj:
+                    synced = AgentCommsService.sync_client_agents_list(client_obj, session=session)
+                    has_active_agent = (
+                        True
+                        if not synced
+                        else any(a.get("is_active", a.get("active", True)) is not False for a in synced)
+                    )
+                else:
+                    has_active_agent = True
+
+                if not has_active_agent:
+                    logger.info(f"Skipping Google Drive pipeline for '{c_id}': all agents are deactivated.")
+                    results[c_id] = {
+                        "client_id": c_id,
+                        "month": target_month,
+                        "year": target_year,
+                        "status": "COMPLETED_AGENT_DEACTIVATED",
+                        "sources_discovered": 0,
+                        "items_extracted": 0,
+                        "message": "Skipped Google Drive ingestion because all agents for this client are deactivated.",
+                    }
+                    continue
+        except Exception as guard_err:
+            logger.debug(f"Active-agent check notice for '{c_id}': {guard_err}")
+
+        logger.info(f"[Inngest Workflow] Running pipeline for client '{c_id}' ({target_month} {target_year})")
         pipeline_tracker.start_pipeline(f"Pipeline: {c_id}", target_month, target_year, total_stages=4)
 
         try:

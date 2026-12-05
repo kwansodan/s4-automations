@@ -180,7 +180,8 @@ class AuthService:
                 else:
                     seen_ids = set()
                     for m in memberships:
-                        org = session.exec(select(Organization).where(Organization.id == m.organization_id)).first()
+                        target_oid = "service_4_limited" if m.organization_id == "s4_advisory" else m.organization_id
+                        org = session.exec(select(Organization).where(Organization.id == target_oid)).first()
                         if org:
                             org_dict = cls._serialize_org(org, role=m.role, title=m.title or "Team Member", is_primary=m.is_primary)
                             orgs.append(org_dict)
@@ -195,8 +196,9 @@ class AuthService:
                         )
                     ).all()
                     for tm in team_rows:
-                        if tm.organization_id not in seen_ids:
-                            org = session.exec(select(Organization).where(Organization.id == tm.organization_id)).first()
+                        target_oid = "service_4_limited" if tm.organization_id == "s4_advisory" else tm.organization_id
+                        if target_oid not in seen_ids:
+                            org = session.exec(select(Organization).where(Organization.id == target_oid)).first()
                             if org:
                                 org_dict = cls._serialize_org(org, role=tm.role, title=tm.role, is_primary=(current_org is None))
                                 orgs.append(org_dict)
@@ -206,7 +208,7 @@ class AuthService:
         except Exception as e:
             logger.warning(f"Could not load organizations for {email}: {e}")
 
-        if not current_org:
+        if not current_org and is_sa:
             current_org = {
                 "id": "s4_advisory",
                 "name": "S4 Accounting & Advisory Partners",
@@ -215,8 +217,8 @@ class AuthService:
                 "max_clients": 50,
                 "industry": "Chartered Accounting & Audit Practice",
                 "icon": "🏛️",
-                "role": "OWNER" if is_sa else "STAFF",
-                "title": "Managing Partner" if is_sa else "Team Member",
+                "role": "OWNER",
+                "title": "Managing Partner",
                 "is_primary": True,
             }
             orgs = [current_org]
@@ -295,8 +297,9 @@ class AuthService:
             update_login_timestamp=True,
         )
         token = cls._create_token(cleaned_email, role=user_profile["role"])
+        org_type_label = (user_profile.get("organization") or {}).get("org_type", "NO_ORG")
         logger.info(
-            f"✅ User {cleaned_email} authenticated via Email OTP ({user_profile['organization']['org_type']}, platform_admin={user_profile['is_platform_admin']})."
+            f"User {cleaned_email} authenticated via Email OTP ({org_type_label}, platform_admin={user_profile['is_platform_admin']})."
         )
 
         return {

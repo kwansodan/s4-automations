@@ -736,6 +736,22 @@ async def _handle_telegram_inbound(
             await tg.send_message(chat_id, f"Could not route message to a registered client: {e}")
         return {"ok": False, "error": str(e)}
 
+    # Enforce strict silence if the resolved agent is deactivated
+    is_ag_active = agent.get("is_active", agent.get("active", True))
+    try:
+        from app.models.db_models import AccountingAgent as _AA
+        db_ag = db.exec(
+            select(_AA).where(_AA.id == str(agent.get("id") or ""), _AA.client_id == client.id)
+        ).first()
+        if db_ag is not None:
+            is_ag_active = bool(db_ag.is_active)
+    except Exception:
+        pass
+
+    if is_ag_active is False:
+        logger.info(f"Ignored Telegram inbound for deactivated agent '{agent.get('id')}' on client '{client.id}'.")
+        return {"ok": True, "status": "IGNORED_DEACTIVATED_AGENT"}
+
     # If document/photo was provided, process as Vendor Invoice with F-AP Agent
     if file_bytes:
         res = await AgenticBrainService.execute_tool(

@@ -74,7 +74,7 @@ export const PrivacyPolicy: React.FC<PrivacyPolicyProps> = ({ onBack }) => {
               <span className="text-sky-400">1.</span> Overview &amp; Operator Identification
             </h3>
             <p>
-              This Privacy Policy explains how <strong>S4 Automations Inc.</strong>, operated by <strong>Service4GH</strong> (&ldquo;S4 Automations&rdquo;, &ldquo;we&rdquo;, &ldquo;us&rdquo;, or &ldquo;our&rdquo;), collects, utilizes, safeguards, and shares information when you utilize our automated bookkeeping, receipt OCR, bank reconciliation, and accounting ERP synchronization software.
+              This Privacy Policy explains how <strong>Service 4 Limited Company</strong>, operator of <strong>S4 Automations</strong> at <a href="https://aut.service4gh.com" target="_blank" rel="noreferrer" className="text-sky-400 hover:underline">aut.service4gh.com</a> (&ldquo;S4 Automations&rdquo;, &ldquo;we&rdquo;, &ldquo;us&rdquo;, or &ldquo;our&rdquo;), collects, utilizes, safeguards, and shares information when you utilize our automated bookkeeping, receipt OCR, bank reconciliation, and accounting ERP synchronization software.
             </p>
             <p>
               By accessing or using S4 Automations, you consent to the data collection and governance practices described in this document.
@@ -90,14 +90,14 @@ export const PrivacyPolicy: React.FC<PrivacyPolicyProps> = ({ onBack }) => {
               <div>
                 <h4 className="font-bold text-white text-xs">A. Account &amp; Identity Data</h4>
                 <p className="text-slate-400 mt-1">
-                  Full name, work email address, telephone/WhatsApp contact details, firm or company name, and role credentials.
+                  Full name, work email address, telephone/Telegram contact details, firm or company name, and role credentials.
                 </p>
               </div>
 
               <div>
                 <h4 className="font-bold text-white text-xs">B. Financial Documents &amp; Ingestion Data</h4>
                 <p className="text-slate-400 mt-1">
-                  Receipt photos, supplier bills, delivery chits, handwritten dockets, purchase orders, and PDF/CSV bank and mobile money (MTN MoMo, Telecel Cash) transaction statements provided via Google Drive, email, or direct upload.
+                  Receipt photos, supplier bills, delivery chits, handwritten dockets, purchase orders, and PDF/CSV bank and payment transaction statements provided via Google Drive, email, Telegram, or direct upload.
                 </p>
               </div>
 
@@ -108,7 +108,7 @@ export const PrivacyPolicy: React.FC<PrivacyPolicyProps> = ({ onBack }) => {
                 </p>
                 <ul className="list-disc pl-5 mt-1 space-y-1 text-slate-400">
                   <li><strong>Google Drive &amp; Sheets:</strong> Scoped exclusively to user-designated dropboxes and review spreadsheets.</li>
-                  <li><strong>Zoho Books &amp; QuickBooks Online:</strong> Read/write tokens strictly for synchronizing chart of accounts, vendor bills, and bank feeds.</li>
+                  <li><strong>Zoho Books, QuickBooks Online, Xero, Wave &amp; Sage:</strong> Read/write tokens strictly for synchronizing chart of accounts, vendor bills, invoices, and bank feeds.</li>
                   <li><strong>LinkedIn API:</strong> OAuth tokens with <code>w_organization_social</code> / <code>w_member_social</code> scopes used strictly when you trigger a release announcement broadcast. We never read or harvest personal messages or feeds.</li>
                 </ul>
               </div>
@@ -121,9 +121,9 @@ export const PrivacyPolicy: React.FC<PrivacyPolicyProps> = ({ onBack }) => {
               <span className="text-sky-400">3.</span> How We Use Your Information
             </h3>
             <ul className="list-disc pl-5 space-y-1 text-slate-300">
-              <li><strong>OCR &amp; Tax Extraction:</strong> Converting messy receipt photos into structured double-entry accounting records (VAT, NHIL, GETFund, COVID levy).</li>
-              <li><strong>Staged Review Workflows:</strong> Writing parsed entries to private Google Sheets for team verification prior to ERP posting.</li>
-              <li><strong>Client Clarification:</strong> Sending automated WhatsApp messages or secure magic links to clients for transaction explanations.</li>
+              <li><strong>OCR &amp; Tax Extraction:</strong> Converting receipt photos and PDFs into structured double-entry accounting records with applicable indirect and withholding taxes.</li>
+              <li><strong>Staged Review Workflows:</strong> Writing parsed entries to private review ledgers for team verification prior to ERP posting.</li>
+              <li><strong>Client Clarification:</strong> Sending automated Telegram or email messages and secure magic links to clients for transaction explanations.</li>
               <li><strong>Release Announcements:</strong> Publishing feature release notes to LinkedIn, X (Twitter), or client emails when initiated by an administrator.</li>
             </ul>
           </section>
@@ -138,19 +138,19 @@ export const PrivacyPolicy: React.FC<PrivacyPolicyProps> = ({ onBack }) => {
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
               <div className="bg-slate-950 p-3 rounded-xl border border-slate-800">
-                <span className="font-bold text-white block mb-0.5">Google Cloud &amp; Vertex AI</span>
-                <span className="text-[11px] text-slate-400">OCR &amp; document parsing. No customer data is retained for model training.</span>
+                <span className="font-bold text-white block mb-0.5">Enterprise Cloud AI</span>
+                <span className="text-[11px] text-slate-400">Zero-retention OCR &amp; document parsing. No customer data is retained for model training.</span>
               </div>
               <div className="bg-slate-950 p-3 rounded-xl border border-slate-800">
                 <span className="font-bold text-white block mb-0.5">Mailjet</span>
                 <span className="text-[11px] text-slate-400">Transactional and release note email dispatch.</span>
               </div>
               <div className="bg-slate-950 p-3 rounded-xl border border-slate-800">
-                <span className="font-bold text-white block mb-0.5">Twilio</span>
-                <span className="text-[11px] text-slate-400">Encrypted WhatsApp notification gateway for transaction queries.</span>
+                <span className="font-bold text-white block mb-0.5">Telegram Bot API</span>
+                <span className="text-[11px] text-slate-400">Encrypted notification and approval channel for agent workflows.</span>
               </div>
               <div className="bg-slate-950 p-3 rounded-xl border border-slate-800">
-                <span className="font-bold text-white block mb-0.5">Vercel &amp; Cloud Containers</span>
+                <span className="font-bold text-white block mb-0.5">Managed Cloud Hosting</span>
                 <span className="text-[11px] text-slate-400">Encrypted application hosting and TLS 1.3 edge delivery.</span>
               </div>
             </div>
@@ -162,10 +162,10 @@ export const PrivacyPolicy: React.FC<PrivacyPolicyProps> = ({ onBack }) => {
               <span className="text-sky-400">5.</span> Security &amp; Data Protection Compliance
             </h3>
             <p>
-              We comply with the <strong>Ghana Data Protection Act, 2012 (Act 843)</strong>, the EU <strong>General Data Protection Regulation (GDPR)</strong>, and international security standards.
+              We comply with applicable international data protection frameworks, including the EU <strong>General Data Protection Regulation (GDPR)</strong> and enterprise security standards.
             </p>
             <p>
-              All communication is encrypted using <strong>TLS 1.3</strong> in transit and <strong>AES-256</strong> at rest. Each organization&apos;s data is strictly partitioned by client ID.
+              All communication is encrypted using <strong>TLS 1.3</strong> in transit and <strong>AES-256</strong> at rest. Each organization&apos;s data is strictly partitioned by tenant and client ID.
             </p>
           </section>
 
@@ -175,7 +175,7 @@ export const PrivacyPolicy: React.FC<PrivacyPolicyProps> = ({ onBack }) => {
               <span className="text-sky-400">6.</span> Your Data Rights
             </h3>
             <p>
-              You maintain full ownership of your data. You may request export, rectification, or complete deletion of all records and credentials associated with your organization by emailing our privacy desk.
+              You maintain full ownership of your data. You may request export, rectification, or complete deletion of all records and credentials associated with your organization by emailing <a href="mailto:support@service4gh.com" className="text-sky-400 hover:underline">support@service4gh.com</a>.
             </p>
           </section>
 
@@ -185,18 +185,14 @@ export const PrivacyPolicy: React.FC<PrivacyPolicyProps> = ({ onBack }) => {
               <span className="text-sky-400">7.</span> Contact Us
             </h3>
             <div className="bg-slate-950/80 p-4 rounded-xl border border-slate-800 space-y-1.5 text-xs">
-              <p className="font-bold text-white">S4 Automations Inc. / Service4GH</p>
+              <p className="font-bold text-white">Service 4 Limited Company (S4 Automations)</p>
               <p className="text-slate-400 flex items-center gap-2">
                 <Mail className="w-3.5 h-3.5 text-sky-400" />
-                <span>Privacy Inquiries: <a href="mailto:privacy@service4gh.com" className="text-sky-400 hover:underline">privacy@service4gh.com</a></span>
-              </p>
-              <p className="text-slate-400 flex items-center gap-2">
-                <Mail className="w-3.5 h-3.5 text-sky-400" />
-                <span>Support: <a href="mailto:s4bookkeeping@service4gh.com" className="text-sky-400 hover:underline">s4bookkeeping@service4gh.com</a></span>
+                <span>Support &amp; Privacy Enquiries: <a href="mailto:support@service4gh.com" className="text-sky-400 hover:underline">support@service4gh.com</a></span>
               </p>
               <p className="text-slate-400 flex items-center gap-2">
                 <Globe className="w-3.5 h-3.5 text-sky-400" />
-                <span>Website: <a href="https://s4-automations.com" target="_blank" rel="noreferrer" className="text-sky-400 hover:underline">https://s4-automations.com</a></span>
+                <span>Website: <a href="https://aut.service4gh.com" target="_blank" rel="noreferrer" className="text-sky-400 hover:underline">https://aut.service4gh.com</a></span>
               </p>
             </div>
           </section>
@@ -204,7 +200,7 @@ export const PrivacyPolicy: React.FC<PrivacyPolicyProps> = ({ onBack }) => {
 
         {/* Footer */}
         <div className="pt-4 text-center text-xs text-slate-500">
-          <p>&copy; 2026 S4 Automations Inc. All rights reserved. Bank-Grade Security &amp; TLS 1.3 Certified.</p>
+          <p>&copy; 2026 S4 Automations. S4 Automations is a service run by Service 4 Limited Company. All rights reserved. Bank-Grade Security &amp; TLS 1.3 Certified.</p>
         </div>
       </div>
     </div>

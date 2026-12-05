@@ -115,7 +115,7 @@ def test_agent_checkout_session_initialization():
 def test_vendor_master_sync_and_bank_flag():
     """Verify ERP vendor sync flags records with pending bank details."""
     client = TestClient(app)
-    admin_token = AuthService._create_token("admin@s4.com", role="admin")
+    admin_token = AuthService._create_token("s4bookkeeping@service4gh.com", role="admin")
     headers = {"Authorization": f"Bearer {admin_token}"}
 
     with Session(get_engine()) as db:
@@ -160,7 +160,7 @@ def test_vendor_master_sync_and_bank_flag():
 def test_vendor_bank_details_upsert():
     """Verify updating vendor bank account clears pending bank details flag."""
     client = TestClient(app)
-    admin_token = AuthService._create_token("admin@s4.com", role="admin")
+    admin_token = AuthService._create_token("s4bookkeeping@service4gh.com", role="admin")
     headers = {"Authorization": f"Bearer {admin_token}"}
 
     with Session(get_engine()) as db:
@@ -204,7 +204,7 @@ def test_vendor_bank_details_upsert():
 def test_vendor_csv_import_and_template():
     """Verify CSV template download and CSV bulk import."""
     client = TestClient(app)
-    admin_token = AuthService._create_token("admin@s4.com", role="admin")
+    admin_token = AuthService._create_token("s4bookkeeping@service4gh.com", role="admin")
     headers = {"Authorization": f"Bearer {admin_token}"}
 
     with Session(get_engine()) as db:
@@ -247,7 +247,7 @@ def test_vendor_csv_import_and_template():
 def test_gra_wht_monthly_schedule_export():
     """Verify GRA Withholding Tax Schedule under Act 896 CSV export."""
     client = TestClient(app)
-    admin_token = AuthService._create_token("admin@s4.com", role="admin")
+    admin_token = AuthService._create_token("s4bookkeeping@service4gh.com", role="admin")
     headers = {"Authorization": f"Bearer {admin_token}"}
 
     with Session(get_engine()) as db:

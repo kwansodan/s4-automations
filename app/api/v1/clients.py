@@ -390,14 +390,14 @@ DEFAULT_ANR_PIPELINES: List[Dict[str, Any]] = [
 ]
 
 
-from app.api.deps import require_authenticated_user, verify_org_access
+from app.api.deps import require_authenticated_user, verify_org_access, verify_client_access
 from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlmodel import or_
 
 
 def _apply_org_client_filter(query, organization_id: Optional[str]):
     """Applies strict multi-tenant client scoping to SQLModel ClientOrganization query."""
-    firm_org_ids = ("service_4_limited_company", "service_4_limited", "s4_advisory")
+    firm_org_ids = ("service_4_limited_company", "service_4_limited")
     is_firm_org = (
         bool(organization_id)
         and (organization_id in firm_org_ids or organization_id.startswith("service_4"))
@@ -407,8 +407,6 @@ def _apply_org_client_filter(query, organization_id: Optional[str]):
             or_(
                 ClientOrganization.organization_id.in_(firm_org_ids),
                 ClientOrganization.organization_id.startswith("service_4"),
-                ClientOrganization.organization_id.is_(None),
-                ClientOrganization.organization_id == "",
                 ClientOrganization.id.in_(("anr_group", "opera_square", "polaris")),
             )
         )
@@ -490,7 +488,7 @@ async def create_client(
     if existing:
         raise HTTPException(status_code=400, detail=f"Client '{slug}' already exists.")
 
-    default_integrations = payload.active_integrations or ["Inngest", "Zoho Books", "Gemini Vision"]
+    default_integrations = payload.active_integrations or ["Inngest", "Zoho Books", "AI Vision"]
     if payload.source_type == "google_drive" and "Google Drive" not in default_integrations:
         default_integrations.append("Google Drive")
     elif payload.source_type in ["onedrive", "sharepoint"] and "OneDrive" not in default_integrations:
@@ -585,11 +583,13 @@ async def fetch_accounting_catalog(payload: Dict[str, Any]) -> Dict[str, Any]:
 
 
 @router.get("/{client_id}", summary="Get Specific Client Details")
-async def get_client(client_id: str, db: Session = Depends(get_db_session)) -> Dict[str, Any]:
+async def get_client(
+    client_id: str,
+    current_user: Dict[str, Any] = Depends(require_authenticated_user),
+    db: Session = Depends(get_db_session),
+) -> Dict[str, Any]:
     """Returns details and blueprints for a specific client with sanitized credentials."""
-    client = db.exec(select(ClientOrganization).where(ClientOrganization.id == client_id)).first()
-    if not client:
-        raise HTTPException(status_code=404, detail=f"Client '{client_id}' not found.")
+    client = verify_client_access(db, current_user, client_id)
     return dump_sanitized_client(client)
 
 
@@ -871,12 +871,11 @@ async def add_or_update_pipeline(
 async def delete_pipeline(
     client_id: str,
     pipeline_id: str,
+    current_user: Dict[str, Any] = Depends(require_authenticated_user),
     db: Session = Depends(get_db_session),
 ) -> List[Dict[str, Any]]:
     """Removes a configured autonomous accounting agent from the client."""
-    client = db.exec(select(ClientOrganization).where(ClientOrganization.id == client_id)).first()
-    if not client:
-        raise HTTPException(status_code=404, detail=f"Client '{client_id}' not found.")
+    client = verify_client_access(db, current_user, client_id)
 
     from app.services.agent_comms_service import AgentCommsService
     current_pipes = [p for p in AgentCommsService.sync_client_agents_list(client) if p.get("id") != pipeline_id]
@@ -916,15 +915,14 @@ class ActivateStockAgentPayload(BaseModel):
 @router.get("/{client_id}/available-agents", summary="List Available Stock Accounting Agents for Client Activation")
 async def list_available_agents_for_client(
     client_id: str,
+    current_user: Dict[str, Any] = Depends(require_authenticated_user),
     db: Session = Depends(get_db_session),
 ) -> Dict[str, Any]:
     """
     Returns the library of standard autonomous accounting agents available to activate for this client,
     annotated with whether each agent template is already active/configured for this client.
     """
-    client = db.exec(select(ClientOrganization).where(ClientOrganization.id == client_id)).first()
-    if not client:
-        raise HTTPException(status_code=404, detail=f"Client '{client_id}' not found.")
+    client = verify_client_access(db, current_user, client_id)
 
     from app.services.agent_comms_service import AgentCommsService
     from app.models.db_models import STOCK_AGENT_TEMPLATES
@@ -1038,16 +1036,15 @@ async def activate_stock_agent_for_client(
     client_id: str,
     template_id: str,
     payload: Optional[ActivateStockAgentPayload] = None,
+    current_user: Dict[str, Any] = Depends(require_authenticated_user),
     db: Session = Depends(get_db_session),
 ) -> Dict[str, Any]:
     """
     Activates an autonomous stock accounting agent for a client in 1 click.
-    Provisions dedicated email, multi-tenant WhatsApp routing tag, tools, and updates both
+    Provisions dedicated email, Telegram routing, tools, and updates both
     client.agents and the canonical AccountingAgent table.
     """
-    client = db.exec(select(ClientOrganization).where(ClientOrganization.id == client_id)).first()
-    if not client:
-        raise HTTPException(status_code=404, detail=f"Client '{client_id}' not found.")
+    client = verify_client_access(db, current_user, client_id)
 
     from app.services.agent_comms_service import AgentCommsService
     from app.models.db_models import STOCK_AGENT_TEMPLATES
@@ -1272,6 +1269,254 @@ async def activate_stock_agent_for_client(
         "success": True,
         "message": f"Successfully activated {agent_name} for {client.name}.",
         "agent": enriched_agent,
+        "agents": client.agents,
+    }
+
+
+@router.post("/{client_id}/agents/{agent_id}/deactivate", summary="Deactivate an Agent with Billing Cycle Accounting")
+async def deactivate_client_agent(
+    client_id: str,
+    agent_id: str,
+    current_user: Dict[str, Any] = Depends(require_authenticated_user),
+    db: Session = Depends(get_db_session),
+) -> Dict[str, Any]:
+    """
+    Deactivates an agent for a client organization, stops it from responding to Email, Telegram,
+    and Google Drive uploads, and calculates pro-rata unused billing credit based on its billing cycle.
+    """
+    from datetime import timedelta
+    from app.models.db_models import Organization
+    from app.services.agent_comms_service import AgentCommsService
+
+    client = verify_client_access(db, current_user, client_id)
+    now = datetime.now(timezone.utc)
+
+    agents_list = list(AgentCommsService.sync_client_agents_list(client, session=db) or [])
+    target_idx = next((i for i, a in enumerate(agents_list) if a.get("id") == agent_id), None)
+
+    agent_row = db.exec(
+        select(AccountingAgent).where(AccountingAgent.id == agent_id, AccountingAgent.client_id == client.id)
+    ).first()
+
+    if target_idx is None and not agent_row:
+        raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' not found for client '{client_id}'.")
+
+    template_slug = (
+        (agent_row.template_id if agent_row else None)
+        or (agents_list[target_idx].get("template_id") if target_idx is not None else None)
+        or ""
+    ).lower()
+    agent_name = (
+        (agent_row.name if agent_row else None)
+        or (agents_list[target_idx].get("name") if target_idx is not None else None)
+        or agent_id
+    )
+
+    # Determine billing cycle and pro-rata credit
+    cfg_dict = dict(client.custom_config or {})
+    sub_key = f"{template_slug}_subscription" if template_slug else ""
+    sub_meta = dict(cfg_dict.get(sub_key) or {}) if sub_key else {}
+
+    billing_cycle = (
+        (agent_row.billing_cycle if agent_row else None)
+        or sub_meta.get("billing_cycle")
+        or ("ACTIVE" if sub_meta.get("status") == "ACTIVE" else "TRIAL")
+    ).upper()
+    if billing_cycle not in ("MONTHLY", "ANNUALLY", "TRIAL"):
+        billing_cycle = "MONTHLY" if sub_meta.get("status") == "ACTIVE" else "TRIAL"
+
+    period_start = (agent_row.billing_period_start if agent_row else None)
+    period_end = (agent_row.billing_period_end if agent_row else None)
+
+    if not period_start and sub_meta.get("paid_at"):
+        try:
+            period_start = datetime.fromisoformat(str(sub_meta["paid_at"]).replace("Z", "+00:00"))
+        except Exception:
+            period_start = None
+    if not period_end and sub_meta.get("expires_at"):
+        try:
+            period_end = datetime.fromisoformat(str(sub_meta["expires_at"]).replace("Z", "+00:00"))
+        except Exception:
+            period_end = None
+
+    if period_start and period_start.tzinfo is None:
+        period_start = period_start.replace(tzinfo=timezone.utc)
+    if period_end and period_end.tzinfo is None:
+        period_end = period_end.replace(tzinfo=timezone.utc)
+
+    cycle_days = 365 if billing_cycle == "ANNUALLY" else (14 if billing_cycle == "TRIAL" else 30)
+    if not period_start:
+        period_start = (agent_row.created_at if agent_row and agent_row.created_at else now)
+        if period_start.tzinfo is None:
+            period_start = period_start.replace(tzinfo=timezone.utc)
+    if not period_end:
+        period_end = period_start + timedelta(days=cycle_days)
+
+    total_cycle_days = max(1, (period_end - period_start).days or cycle_days)
+    remaining_days = max(0, (period_end - now).days)
+
+    is_paid_sub = (sub_meta.get("status") == "ACTIVE") or (
+        agent_row is not None and agent_row.billing_period_end is not None and billing_cycle in ("MONTHLY", "ANNUALLY")
+    )
+    cycle_rate = float(
+        sub_meta.get("amount_ghs")
+        or (agent_row.monthly_rate_ghs if agent_row else 500.0)
+        or 500.0
+    )
+    prorated_credit = round(cycle_rate * (remaining_days / total_cycle_days), 2) if (is_paid_sub and remaining_days > 0) else 0.0
+
+    # Apply credit to subscriber organization if applicable
+    if prorated_credit > 0 and client.organization_id:
+        org = db.get(Organization, client.organization_id)
+        if org:
+            org.billing_credit_balance_ghs = round(float(org.billing_credit_balance_ghs or 0.0) + prorated_credit, 2)
+            org.updated_at = now
+            db.add(org)
+
+    if sub_key and sub_meta:
+        sub_meta["status"] = "DEACTIVATED"
+        sub_meta["deactivated_at"] = now.isoformat()
+        sub_meta["auto_renew"] = False
+        sub_meta["remaining_days"] = remaining_days
+        sub_meta["prorated_credit_ghs"] = prorated_credit
+        cfg_dict[sub_key] = sub_meta
+        client.custom_config = cfg_dict
+        flag_modified(client, "custom_config")
+
+    if target_idx is not None:
+        updated_agent = dict(agents_list[target_idx])
+        updated_agent["is_active"] = False
+        updated_agent["active"] = False
+        updated_agent["deactivated_at"] = now.isoformat()
+        updated_agent["billing_cycle"] = billing_cycle
+        updated_agent["billing_period_start"] = period_start.isoformat()
+        updated_agent["billing_period_end"] = period_end.isoformat()
+        updated_agent["prorated_credit_ghs"] = prorated_credit
+        agents_list[target_idx] = updated_agent
+        client.agents = agents_list
+        client.pipelines = agents_list
+        flag_modified(client, "agents")
+        flag_modified(client, "pipelines")
+
+    client.updated_at = now
+    db.add(client)
+
+    if agent_row:
+        agent_row.is_active = False
+        agent_row.deactivated_at = now
+        agent_row.billing_cycle = billing_cycle
+        agent_row.billing_period_start = period_start
+        agent_row.billing_period_end = period_end
+        agent_row.prorated_credit_ghs = prorated_credit
+        meta = dict(agent_row.config_metadata or {})
+        meta["is_active"] = False
+        meta["active"] = False
+        meta["deactivated_at"] = now.isoformat()
+        meta["prorated_credit_ghs"] = prorated_credit
+        agent_row.config_metadata = meta
+        agent_row.updated_at = now
+        db.add(agent_row)
+
+    db.commit()
+    db.refresh(client)
+
+    AuditService.log(
+        client_id=client.id,
+        action="AGENT_DEACTIVATED",
+        actor_email=current_user.get("email"),
+        details={
+            "agent_id": agent_id,
+            "agent_name": agent_name,
+            "billing_cycle": billing_cycle,
+            "remaining_days": remaining_days,
+            "prorated_credit_ghs": prorated_credit,
+            "deactivated_at": now.isoformat(),
+        },
+    )
+
+    return {
+        "success": True,
+        "message": f"Deactivated {agent_name}. Email, Telegram, and Google Drive triggers are now disabled.",
+        "agent_id": agent_id,
+        "is_active": False,
+        "deactivated_at": now.isoformat(),
+        "billing": {
+            "billing_cycle": billing_cycle,
+            "period_start": period_start.isoformat(),
+            "period_end": period_end.isoformat(),
+            "total_cycle_days": total_cycle_days,
+            "remaining_days": remaining_days,
+            "prorated_credit_ghs": prorated_credit,
+        },
+        "agents": client.agents,
+    }
+
+
+@router.post("/{client_id}/agents/{agent_id}/reactivate", summary="Reactivate a Deactivated Agent")
+async def reactivate_client_agent(
+    client_id: str,
+    agent_id: str,
+    current_user: Dict[str, Any] = Depends(require_authenticated_user),
+    db: Session = Depends(get_db_session),
+) -> Dict[str, Any]:
+    """Reactivates a previously deactivated agent and resumes Email, Telegram, and Google Drive ingestion."""
+    from datetime import timedelta
+    from app.services.agent_comms_service import AgentCommsService
+
+    client = verify_client_access(db, current_user, client_id)
+    now = datetime.now(timezone.utc)
+
+    agents_list = list(AgentCommsService.sync_client_agents_list(client, session=db) or [])
+    target_idx = next((i for i, a in enumerate(agents_list) if a.get("id") == agent_id), None)
+    agent_row = db.exec(
+        select(AccountingAgent).where(AccountingAgent.id == agent_id, AccountingAgent.client_id == client.id)
+    ).first()
+
+    if target_idx is None and not agent_row:
+        raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' not found for client '{client_id}'.")
+
+    if target_idx is not None:
+        updated_agent = dict(agents_list[target_idx])
+        updated_agent["is_active"] = True
+        updated_agent["active"] = True
+        updated_agent["deactivated_at"] = None
+        agents_list[target_idx] = updated_agent
+        client.agents = agents_list
+        client.pipelines = agents_list
+        flag_modified(client, "agents")
+        flag_modified(client, "pipelines")
+
+    if agent_row:
+        agent_row.is_active = True
+        agent_row.deactivated_at = None
+        if not agent_row.billing_period_start:
+            agent_row.billing_period_start = now
+            agent_row.billing_period_end = now + timedelta(days=30)
+        meta = dict(agent_row.config_metadata or {})
+        meta["is_active"] = True
+        meta["active"] = True
+        meta.pop("deactivated_at", None)
+        agent_row.config_metadata = meta
+        agent_row.updated_at = now
+        db.add(agent_row)
+
+    client.updated_at = now
+    db.add(client)
+    db.commit()
+    db.refresh(client)
+
+    AuditService.log(
+        client_id=client.id,
+        action="AGENT_REACTIVATED",
+        actor_email=current_user.get("email"),
+        details={"agent_id": agent_id, "reactivated_at": now.isoformat()},
+    )
+
+    return {
+        "success": True,
+        "message": "Agent reactivated. Email, Telegram, and Google Drive triggers are active again.",
+        "agent_id": agent_id,
+        "is_active": True,
         "agents": client.agents,
     }
 

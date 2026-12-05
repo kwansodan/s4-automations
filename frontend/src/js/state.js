@@ -8,14 +8,14 @@ const DEFAULT_CLIENTS = [
     statusLabel: 'Production Live',
     badgeClass: 'badge-success',
     tagline: 'Physical Control Slip OCR Vision & Zoho Books Invoicing',
-    description: 'Automated handwritten laundry slip OCR extraction with Gemini 3.6 Flash, Google Sheets 2-tab review, and automated Zoho Books draft billing.',
+    description: 'Automated handwritten laundry slip OCR extraction with AI Vision, Google Sheets 2-tab review, and automated Zoho Books draft billing.',
     stats: { slipsCount: '1,420+', monthlyVolume: 'GHS 84,200', activeHotels: 8 },
     workflows: [
       { name: 'Daily Control Slip OCR', status: 'live', icon: '⚡' },
       { name: 'Missing Linen Loss Audit', status: 'live', icon: '🔍' },
       { name: '1-Click Zoho Draft Invoicing', status: 'live', icon: '💳' },
     ],
-    integrations: ['Google Drive', 'Google Sheets', 'Zoho Books', 'Gemini Flash AI'],
+    integrations: ['Google Drive', 'Google Sheets', 'Zoho Books', 'AI Vision'],
   },
 ];
 
