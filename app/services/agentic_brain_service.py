@@ -978,9 +978,9 @@ class AgenticBrainService:
                     bill = await ocr.extract_vendor_bill(raw_bytes, mime_type or "image/png", file_name)
                     entity_name = bill.vendor_name or entity_name or "Unknown Vendor"
                     doc_date = resolve_transaction_date(extracted_date=bill.bill_date, file_name=file_name, target_month=month, target_year=year)
-                    for li in bill.line_items:
+                    for li in bill.items:
                         parsed_lines.append({
-                            "item": li.description,
+                            "item": li.item_description,
                             "qty": li.quantity or 1,
                             "rate": li.unit_rate or li.amount or 0.0,
                             "total": li.amount or ((li.quantity or 1) * (li.unit_rate or 0.0)),
@@ -4127,11 +4127,16 @@ Rules:
 - Do NOT repeat any identical tool_name with identical tool_input from Prior Turn Execution Observations.
 - Choose only the tools needed next to make concrete progress. Use 'Customer' for AR and 'Vendor' for AP.
 """
+                import asyncio as _asyncio
                 g_client = genai.Client(api_key=settings.GEMINI_API_KEY)
-                resp = g_client.models.generate_content(
-                    model=settings.GEMINI_MODEL or "gemini-2.5-flash",
-                    contents=prompt,
-                    config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.1),
+                resp = await _asyncio.wait_for(
+                    _asyncio.to_thread(
+                        g_client.models.generate_content,
+                        model=settings.GEMINI_MODEL or "gemini-2.5-flash",
+                        contents=prompt,
+                        config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.1),
+                    ),
+                    timeout=25.0,
                 )
                 record_api_call_sync(service_name="gemini_ai", operation="agent_react_planner", client_id=client.id, is_success=True)
                 raw_text = str(getattr(resp, "text", "") or "").strip()

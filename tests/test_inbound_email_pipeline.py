@@ -608,6 +608,10 @@ def test_gemini_ap_bill_schema_has_no_additional_properties_and_normalizes_tax_b
     assert parsed.vendor_name == "Acme Supplies"
     assert parsed.tax_breakdown == {"NHIL": 2.5, "VAT": 15.0}
 
+    from app.models.schemas import OCRAPBillItem
+    parsed.items = [OCRAPBillItem(item_description="Salon Shampoo", quantity=2, unit_rate=50.0, amount=100.0)]
+    assert parsed.items[0].item_description == "Salon Shampoo"
+
 
 
 
