@@ -455,7 +455,6 @@ class DynamicBlueprintStrategy(BaseAutomationStrategy):
 
                 merged_aliases = dict(self.custom_config.get("customer_mappings") or {})
                 try:
-                    from sqlmodel import Session
                     from app.db.session import get_engine
                     from app.services.client_knowledge_service import ClientKnowledgeService
                     with Session(get_engine()) as kb_session:

@@ -1475,7 +1475,12 @@ async def get_gateway_health(
     from app.services.mailjet_service import MailjetService
 
     base_url = (settings.APP_BASE_URL or "https://aut.service4gh.com").rstrip("/")
-    webhook_url = f"{base_url}/api/v1/agents/webhooks/email"
+    provider = (settings.INBOUND_EMAIL_PROVIDER or "cloudflare").strip().lower()
+    webhook_url = (
+        f"{base_url}/api/v1/agents/webhooks/email/raw"
+        if provider == "cloudflare"
+        else f"{base_url}/api/v1/agents/webhooks/email"
+    )
     readiness = await MailjetService.check_inbound_email_readiness(
         domain=settings.AGENT_EMAIL_DOMAIN,
         webhook_url=webhook_url,
@@ -1495,6 +1500,8 @@ async def get_gateway_health(
 
     return {
         "email_gateway": {
+            "provider": provider,
+            "webhook_secret_configured": bool((settings.INBOUND_EMAIL_WEBHOOK_SECRET or "").strip()),
             "domain": settings.AGENT_EMAIL_DOMAIN,
             "mailjet_configured": bool(settings.MAILJET_API_KEY and settings.MAILJET_SECRET_KEY),
             "smtp_configured": bool(settings.SMTP_HOST and settings.SMTP_FROM),
@@ -1503,10 +1510,11 @@ async def get_gateway_health(
             "status": readiness.get("status", "UNKNOWN"),
             "mx_configured": readiness.get("mx_configured", False),
             "mx_records": readiness.get("mx_records", []),
-            "expected_mx": readiness.get("expected_mx", "parse.mailjet.com"),
+            "expected_mx": readiness.get("expected_mx", "route1.mx.cloudflare.net"),
             "parse_route_configured": readiness.get("parse_route_configured", False),
             "parse_route_url": readiness.get("parse_route_url"),
             "parse_route_email": readiness.get("parse_route_email"),
+            "all_parse_routes": readiness.get("all_parse_routes", []),
             "error": readiness.get("error"),
             "recent_unroutable_emails": [
                 {
@@ -1541,6 +1549,20 @@ async def get_gateway_health(
             "last_inbound_at": latest_whatsapp.created_at.isoformat() if latest_whatsapp and latest_whatsapp.created_at else None,
         },
     }
+
+
+@router.post("/email-gateway/send-test-reply", summary="Send Diagnostic Outbound Email via Mailjet")
+async def send_email_gateway_diagnostic(
+    payload: Dict[str, Any],
+    _admin_user: Dict[str, Any] = Depends(require_platform_admin),
+) -> Dict[str, Any]:
+    """Sends a live Mailjet v3.1 diagnostic email and returns the exact Mailjet status/response."""
+    from app.services.mailjet_service import MailjetService
+
+    to_email = str(payload.get("to_email") or "").strip()
+    if not to_email or "@" not in to_email:
+        raise HTTPException(status_code=400, detail="Valid to_email is required.")
+    return await MailjetService.send_email_diagnostic(to_email)
 
 
 @router.post("/email-gateway/test-route", summary="Test Virtual Agent Email Resolution")

@@ -136,6 +136,14 @@ class Settings(BaseSettings):
         default="agents.service4gh.com",
         description="Domain used for dedicated per-agent inbound email addresses",
     )
+    INBOUND_EMAIL_PROVIDER: str = Field(
+        default="cloudflare",
+        description="Inbound email gateway provider: 'cloudflare' or 'mailjet'",
+    )
+    INBOUND_EMAIL_WEBHOOK_SECRET: Optional[str] = Field(
+        default=None,
+        description="Shared secret verified via X-S4-Webhook-Secret on inbound email webhooks",
+    )
     WHATSAPP_PLATFORM_NUMBER: str = Field(
         default="233200000000",
         description="Platform shared WhatsApp Business gateway number for zero-setup onboarding",

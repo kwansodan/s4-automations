@@ -315,19 +315,113 @@ async def _run_inbound_email_in_background(
         logger.error(f"Background inbound email processing failed for client='{client_id}': {bg_err}", exc_info=True)
 
 
-@router.post("/webhooks/email", summary="Inbound Email Webhook for Dedicated Agent Email Addresses")
-async def inbound_agent_email_webhook(
-    request: Request,
-    background_tasks: BackgroundTasks,
-    db: Session = Depends(get_db_session),
+def _parse_raw_rfc5322_email(
+    raw_bytes: bytes,
+    envelope_from: str = "",
+    envelope_to: str = "",
+    request_headers: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
-    """
-    Receives inbound emails sent to any Agent's dedicated email address
-    (e.g. paulux-salon-1.f-ap@agents.service4gh.com).
-    Supports JSON payloads, Mailjet Parse API, SendGrid Inbound Parse, and form-data.
-    """
-    parsed = await _parse_inbound_email_request(request)
-    raw_data = parsed["raw_data"]
+    """Parses a raw RFC-5322 (.eml) email stream (e.g. from Cloudflare Email Worker)."""
+    import email
+    import email.policy
+    from email.utils import getaddresses, parseaddr
+
+    msg = email.message_from_bytes(raw_bytes or b"", policy=email.policy.default)
+
+    raw_sender = (envelope_from or str(msg.get("From") or msg.get("Sender") or "")).strip()
+    _, parsed_sender = parseaddr(raw_sender)
+    sender = (parsed_sender or raw_sender or "accountant@service4gh.com").strip().lower()
+
+    agent_domain = (settings.AGENT_EMAIL_DOMAIN or "agents.service4gh.com").strip().lower()
+    raw_to_candidates: List[str] = []
+    if envelope_to and "@" in envelope_to:
+        raw_to_candidates.append(envelope_to.strip())
+    for hdr in ("To", "Delivered-To", "X-Original-To", "Cc"):
+        val = msg.get(hdr)
+        if val:
+            raw_to_candidates.append(str(val))
+    parsed_recipients = [
+        addr.strip().lower()
+        for _, addr in getaddresses(raw_to_candidates)
+        if addr and "@" in addr
+    ]
+    recipient = next(
+        (r for r in parsed_recipients if agent_domain in r),
+        parsed_recipients[0] if parsed_recipients else (envelope_to or "").strip().lower(),
+    )
+
+    subject = str(msg.get("Subject") or "Agent Inquiry").strip()
+
+    plain_parts: List[str] = []
+    html_parts: List[str] = []
+    attachments: List[Dict[str, Any]] = []
+
+    for part in msg.walk():
+        if part.is_multipart():
+            continue
+        content_type = (part.get_content_type() or "application/octet-stream").lower()
+        disposition = (part.get_content_disposition() or "").lower()
+        filename = part.get_filename()
+
+        is_attachment = bool(
+            filename
+            or disposition == "attachment"
+            or (content_type not in ("text/plain", "text/html") and not content_type.startswith("text/"))
+        )
+        if is_attachment:
+            payload_bytes = part.get_payload(decode=True) or b""
+            if not isinstance(payload_bytes, (bytes, bytearray)):
+                payload_bytes = str(payload_bytes).encode("utf-8", errors="replace")
+            attachments.append({
+                "filename": filename or f"attachment_{len(attachments) + 1}.bin",
+                "content_type": content_type,
+                "content_bytes": bytes(payload_bytes),
+                "size_bytes": len(payload_bytes),
+            })
+            continue
+
+        try:
+            text_val = part.get_content()
+        except Exception:
+            raw_part = part.get_payload(decode=True) or b""
+            text_val = raw_part.decode(part.get_content_charset() or "utf-8", errors="replace")
+
+        if isinstance(text_val, bytes):
+            text_val = text_val.decode("utf-8", errors="replace")
+        if content_type == "text/plain" and str(text_val).strip():
+            plain_parts.append(str(text_val).strip())
+        elif content_type == "text/html" and str(text_val).strip():
+            html_parts.append(str(text_val).strip())
+
+    body_text = "\n\n".join(plain_parts).strip() or "\n\n".join(html_parts).strip() or subject
+
+    normalized_headers: Dict[str, str] = {}
+    for k, v in msg.items():
+        normalized_headers[str(k).lower()] = str(v)
+    if request_headers:
+        for rk, rv in request_headers.items():
+            if str(rk).lower() not in normalized_headers:
+                normalized_headers[str(rk).lower()] = str(rv)
+
+    return {
+        "raw_data": {},
+        "sender": sender,
+        "recipient": recipient,
+        "subject": subject,
+        "body_text": body_text,
+        "attachments": attachments,
+        "headers": normalized_headers,
+    }
+
+
+async def _dispatch_inbound_email(
+    parsed: Dict[str, Any],
+    background_tasks: BackgroundTasks,
+    db: Session,
+    client_id_hint: Optional[str] = None,
+    agent_id_hint: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Resolves the target agent and dispatches inbound email processing (async in live prod)."""
     logger.info(
         f"Inbound email webhook received: sender='{parsed['sender']}' recipient='{parsed['recipient']}' "
         f"subject='{parsed['subject'][:80]}' attachments={len(parsed['attachments'])}"
@@ -339,8 +433,8 @@ async def inbound_agent_email_webhook(
             recipient_email=parsed["recipient"],
             subject=parsed["subject"],
             body_text=parsed["body_text"],
-            client_id_hint=raw_data.get("client_id"),
-            agent_id_hint=raw_data.get("agent_id"),
+            client_id_hint=client_id_hint,
+            agent_id_hint=agent_id_hint,
         )
     except ValueError as e:
         logger.warning(f"Inbound email could not be routed (recipient='{parsed['recipient']}'): {e}")
@@ -408,6 +502,56 @@ async def inbound_agent_email_webhook(
         f"status={result.get('status')} delivery={result.get('delivery')}"
     )
     return {"success": True, "status": "PROCESSED", **result}
+
+
+@router.post("/webhooks/email/raw", summary="Raw RFC-5322 Inbound Email Webhook (Cloudflare Email Worker)")
+async def inbound_raw_agent_email_webhook(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db_session),
+) -> Dict[str, Any]:
+    """
+    Receives raw RFC-5322 (.eml) email streams forwarded by Cloudflare Email Worker
+    for any dedicated Agent email address (e.g. paulux-salon-1.f-ap@agents.service4gh.com).
+    """
+    import hmac as _hmac
+
+    expected_secret = (settings.INBOUND_EMAIL_WEBHOOK_SECRET or "").strip()
+    if expected_secret:
+        provided_secret = (request.headers.get("x-s4-webhook-secret") or "").strip()
+        if not provided_secret or not _hmac.compare_digest(provided_secret, expected_secret):
+            raise HTTPException(status_code=401, detail="Invalid or missing X-S4-Webhook-Secret header")
+
+    raw_bytes = await request.body()
+    parsed = _parse_raw_rfc5322_email(
+        raw_bytes=raw_bytes,
+        envelope_from=request.headers.get("x-envelope-from") or "",
+        envelope_to=request.headers.get("x-envelope-to") or "",
+        request_headers=dict(request.headers),
+    )
+    return await _dispatch_inbound_email(parsed=parsed, background_tasks=background_tasks, db=db)
+
+
+@router.post("/webhooks/email", summary="Inbound Email Webhook for Dedicated Agent Email Addresses")
+async def inbound_agent_email_webhook(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db_session),
+) -> Dict[str, Any]:
+    """
+    Receives inbound emails sent to any Agent's dedicated email address
+    (e.g. paulux-salon-1.f-ap@agents.service4gh.com).
+    Supports JSON payloads, Mailjet Parse API, SendGrid Inbound Parse, and form-data.
+    """
+    parsed = await _parse_inbound_email_request(request)
+    raw_data = parsed["raw_data"]
+    return await _dispatch_inbound_email(
+        parsed=parsed,
+        background_tasks=background_tasks,
+        db=db,
+        client_id_hint=raw_data.get("client_id"),
+        agent_id_hint=raw_data.get("agent_id"),
+    )
 
 
 @router.post("/webhooks/email/{client_id}", summary="Tenant-Dedicated Inbound Email Webhook")

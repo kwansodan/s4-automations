@@ -207,6 +207,8 @@ export interface AdminAgentMessageEntry {
 export interface GatewayHealthData {
   email_gateway: {
     status: string;
+    provider?: string;
+    webhook_secret_configured?: boolean;
     domain?: string;
     webhook_url?: string;
     mailjet_configured?: boolean;
@@ -226,6 +228,7 @@ export interface GatewayHealthData {
     parse_route_configured?: boolean;
     parse_route_url?: string | null;
     parse_route_email?: string | null;
+    all_parse_routes?: Array<{ id?: any; email: string; url: string; api_key?: string | null }>;
     error?: string | null;
     last_inbound_at?: string | null;
     recent_unroutable_emails?: Array<{

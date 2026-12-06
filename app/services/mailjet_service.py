@@ -264,11 +264,31 @@ class MailjetService:
 
     @classmethod
     async def check_inbound_email_readiness(cls, domain: str, webhook_url: str) -> Dict[str, Any]:
-        """Verifies both DNS MX routing and Mailjet Parse Route registration for inbound agent emails."""
+        """Verifies DNS MX routing and inbound gateway readiness (Cloudflare Email Routing or Mailjet Parse)."""
         clean_domain = (domain or settings.AGENT_EMAIL_DOMAIN or "agents.service4gh.com").strip().lower()
         clean_webhook = (webhook_url or "").strip()
+        provider = (settings.INBOUND_EMAIL_PROVIDER or "cloudflare").strip().lower()
 
         mx_records = cls._lookup_mx_records(clean_domain)
+        if provider == "cloudflare":
+            expected_mx = "route1.mx.cloudflare.net"
+            mx_configured = any("mx.cloudflare.net" in mx for mx in mx_records)
+            return {
+                "provider": "cloudflare",
+                "domain": clean_domain,
+                "expected_mx": expected_mx,
+                "mx_records": mx_records,
+                "mx_configured": mx_configured,
+                "parse_route_configured": True,
+                "parse_route_url": clean_webhook,
+                "parse_route_email": f"*@{clean_domain}",
+                "parse_route_id": None,
+                "all_parse_routes": [],
+                "error": None if mx_configured else f"Waiting for Cloudflare Email Routing MX records (*.mx.cloudflare.net) on {clean_domain}.",
+                "status": "READY" if mx_configured else "DNS_MX_MISSING",
+                "mock_mode": bool(settings.MOCK_MODE),
+            }
+
         mx_configured = any("mailjet.com" in mx or "sendgrid" in mx or "cloudflare" in mx for mx in mx_records)
 
         parse_route_configured = False
@@ -276,9 +296,11 @@ class MailjetService:
         parse_route_email: Optional[str] = None
         parse_route_id: Optional[Any] = None
         parse_error: Optional[str] = None
+        all_parse_routes: List[Dict[str, Any]] = []
 
         if settings.MOCK_MODE:
             return {
+                "provider": "mailjet",
                 "domain": clean_domain,
                 "expected_mx": "parse.mailjet.com",
                 "mx_records": mx_records,
@@ -287,6 +309,7 @@ class MailjetService:
                 "parse_route_url": None,
                 "parse_route_email": None,
                 "parse_route_id": None,
+                "all_parse_routes": [],
                 "status": "READY" if mx_configured else "DNS_MX_MISSING",
                 "mock_mode": True,
             }
@@ -301,6 +324,15 @@ class MailjetService:
                 if resp.status_code == 200:
                     data = resp.json() or {}
                     routes = data.get("Data") or []
+                    all_parse_routes = [
+                        {
+                            "id": r.get("ID"),
+                            "email": str(r.get("Email") or "").strip(),
+                            "url": str(r.get("Url") or "").strip(),
+                            "api_key": r.get("APIKey"),
+                        }
+                        for r in routes
+                    ]
                     fallback_route: Optional[Dict[str, Any]] = None
                     for r in routes:
                         r_email = str(r.get("Email") or "").strip().lower()
@@ -341,8 +373,47 @@ class MailjetService:
             "parse_route_url": parse_route_url,
             "parse_route_email": parse_route_email,
             "parse_route_id": parse_route_id,
+            "all_parse_routes": all_parse_routes,
             "error": parse_error,
             "status": overall_status,
+        }
+
+    @classmethod
+    async def send_email_diagnostic(cls, to_email: str) -> Dict[str, Any]:
+        """Sends a diagnostic test email via Mailjet v3.1 and returns exact HTTP status and response."""
+        from email.utils import parseaddr
+
+        _, parsed_to = parseaddr(to_email or "")
+        clean_to = (parsed_to or to_email or "").strip()
+        from_email = settings.MAILJET_FROM_EMAIL or settings.effective_root_admin_email
+        if settings.MOCK_MODE:
+            return {"success": True, "mock_mode": True, "status_code": 200, "to_email": clean_to, "from_email": from_email, "response_text": "Mock dispatched"}
+        if not (settings.MAILJET_API_KEY and settings.MAILJET_SECRET_KEY):
+            return {"success": False, "status_code": None, "to_email": clean_to, "from_email": from_email, "response_text": "MAILJET_API_KEY or MAILJET_SECRET_KEY not configured"}
+
+        payload = {
+            "Messages": [
+                {
+                    "From": {"Email": from_email, "Name": settings.MAILJET_FROM_NAME or "S4 Automations"},
+                    "To": [{"Email": clean_to, "Name": clean_to.split("@")[0]}],
+                    "Subject": "S4 Automations Outbound Email Diagnostic",
+                    "TextPart": "This is a live Mailjet v3.1 diagnostic email from S4 Automations.",
+                    "HTMLPart": "<p>This is a live <strong>Mailjet v3.1</strong> diagnostic email from S4 Automations.</p>",
+                }
+            ]
+        }
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.post(
+                cls.MAILJET_API_URL,
+                auth=(settings.MAILJET_API_KEY, settings.MAILJET_SECRET_KEY),
+                json=payload,
+            )
+        return {
+            "success": resp.status_code in (200, 201),
+            "status_code": resp.status_code,
+            "to_email": clean_to,
+            "from_email": from_email,
+            "response_text": resp.text[:400],
         }
 
     @classmethod

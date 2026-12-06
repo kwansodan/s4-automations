@@ -38,6 +38,7 @@ import {
   fetchAdminGatewayHealth,
   provisionAdminEmailParseRoute,
   testAdminEmailRoute,
+  sendAdminTestEmail,
   fetchStockAgentCatalog,
   promoteAgentToStockTemplate,
   downloadVendorMasterTemplate,
@@ -83,6 +84,9 @@ export const AdminAgentFleetTab: React.FC = () => {
   const [testRouteEmail, setTestRouteEmail] = useState('paulux-salon-1.f-ap@agents.service4gh.com');
   const [isTestingRoute, setIsTestingRoute] = useState(false);
   const [testRouteResult, setTestRouteResult] = useState<any | null>(null);
+  const [diagEmail, setDiagEmail] = useState('');
+  const [isSendingDiagEmail, setIsSendingDiagEmail] = useState(false);
+  const [diagEmailResult, setDiagEmailResult] = useState<any | null>(null);
   const [isTriggering, setIsTriggering] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
@@ -908,7 +912,9 @@ export const AdminAgentFleetTab: React.FC = () => {
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-bold text-[#0F172A] flex items-center gap-2">
                 <Mail className="w-4 h-4 text-[#0284C7]" />
-                Inbound Email Gateway (Subdomain Parse)
+                {gatewayHealth.email_gateway.provider === 'mailjet'
+                  ? 'Inbound Email Gateway (Mailjet Parse)'
+                  : 'Inbound Email Gateway (Cloudflare Email Worker)'}
               </h3>
               <span
                 className={`px-2 py-0.5 rounded text-[10px] font-bold font-mono border ${
@@ -928,16 +934,22 @@ export const AdminAgentFleetTab: React.FC = () => {
               <div>
                 <span className="font-mono text-slate-500">Global Webhook URL: </span>
                 <span className="font-mono text-[11px] text-[#0F172A] break-all">
-                  {gatewayHealth.email_gateway.webhook_url || 'https://aut.service4gh.com/api/v1/agents/webhooks/email'}
+                  {gatewayHealth.email_gateway.webhook_url || 'https://aut.service4gh.com/api/v1/agents/webhooks/email/raw'}
                 </span>
               </div>
               <div className="flex flex-wrap gap-3 pt-1">
                 <span className={`font-mono text-[11px] font-semibold ${gatewayHealth.email_gateway.mx_configured ? 'text-emerald-700' : 'text-rose-700'}`}>
                   DNS MX: {gatewayHealth.email_gateway.mx_configured ? `OK (${(gatewayHealth.email_gateway.mx_records || []).join(', ')})` : 'MISSING'}
                 </span>
-                <span className={`font-mono text-[11px] font-semibold ${gatewayHealth.email_gateway.parse_route_configured ? 'text-emerald-700' : 'text-amber-700'}`}>
-                  Mailjet Parse Route: {gatewayHealth.email_gateway.parse_route_configured ? `ACTIVE (${gatewayHealth.email_gateway.parse_route_email || '*@' + virtualDomain})` : 'NOT REGISTERED'}
-                </span>
+                {gatewayHealth.email_gateway.provider === 'mailjet' ? (
+                  <span className={`font-mono text-[11px] font-semibold ${gatewayHealth.email_gateway.parse_route_configured ? 'text-emerald-700' : 'text-amber-700'}`}>
+                    Mailjet Parse Route: {gatewayHealth.email_gateway.parse_route_configured ? `ACTIVE (${gatewayHealth.email_gateway.parse_route_email || '*@' + virtualDomain})` : 'NOT REGISTERED'}
+                  </span>
+                ) : (
+                  <span className={`font-mono text-[11px] font-semibold ${gatewayHealth.email_gateway.webhook_secret_configured ? 'text-emerald-700' : 'text-amber-700'}`}>
+                    Webhook Secret: {gatewayHealth.email_gateway.webhook_secret_configured ? 'CONFIGURED' : 'NOT SET'}
+                  </span>
+                )}
               </div>
               {gatewayHealth.email_gateway.error && (
                 <div className="text-[11px] text-amber-800 font-mono pt-0.5">
@@ -947,40 +959,60 @@ export const AdminAgentFleetTab: React.FC = () => {
             </div>
             {!gatewayHealth.email_gateway.mx_configured && (
               <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 space-y-1">
-                <div className="font-bold">Action Required in DNS (Microsoft / Azure DNS):</div>
+                <div className="font-bold">
+                  {gatewayHealth.email_gateway.provider === 'mailjet'
+                    ? 'Action Required in DNS:'
+                    : 'Action Required in Cloudflare Email Routing:'}
+                </div>
                 <div>
-                  Add an <code className="font-mono font-bold">MX</code> record for host <code className="font-mono font-bold">agents</code> pointing to{' '}
-                  <code className="font-mono font-bold">{gatewayHealth.email_gateway.expected_mx || 'parse.mailjet.com'}</code> (Priority <code className="font-mono font-bold">10</code>).
+                  {gatewayHealth.email_gateway.provider === 'mailjet' ? (
+                    <>
+                      Add an <code className="font-mono font-bold">MX</code> record for host <code className="font-mono font-bold">agents</code> pointing to{' '}
+                      <code className="font-mono font-bold">{gatewayHealth.email_gateway.expected_mx || 'parse.mailjet.com'}</code> (Priority <code className="font-mono font-bold">10</code>).
+                    </>
+                  ) : (
+                    <>
+                      Enable <strong>Cloudflare Email Routing</strong> for <code className="font-mono font-bold">{virtualDomain}</code> (sets{' '}
+                      <code className="font-mono font-bold">*.mx.cloudflare.net</code> MX records) and bind Catch-all to{' '}
+                      <code className="font-mono font-bold">s4-agent-email-worker</code>.
+                    </>
+                  )}
                 </div>
               </div>
             )}
-            <div className="flex items-center justify-between gap-3">
+            {gatewayHealth.email_gateway.provider === 'mailjet' ? (
+              <div className="flex items-center justify-between gap-3">
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Mailjet MX records route inbound messages sent to <code>@{virtualDomain}</code> to the webhook above.
+                </p>
+                <button
+                  type="button"
+                  disabled={isProvisioningEmailRoute}
+                  onClick={async () => {
+                    setIsProvisioningEmailRoute(true);
+                    setError('');
+                    setNotice('');
+                    try {
+                      const res = await provisionAdminEmailParseRoute();
+                      setNotice(`Mailjet Parse Route verified (${res.status}).`);
+                      addLog('success', `Mailjet Parse Route verified: ${res.status}`);
+                      await loadAll();
+                    } catch (err: any) {
+                      setError(err.message || 'Failed to provision Mailjet Parse Route');
+                    } finally {
+                      setIsProvisioningEmailRoute(false);
+                    }
+                  }}
+                  className="shrink-0 px-3 py-1.5 rounded-lg bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold transition disabled:opacity-50 cursor-pointer"
+                >
+                  {isProvisioningEmailRoute ? 'Provisioning...' : 'Verify / Provision Parse Route'}
+                </button>
+              </div>
+            ) : (
               <p className="text-xs text-slate-600 leading-relaxed">
-                Mailjet MX records route inbound messages sent to <code>@{virtualDomain}</code> to the webhook above.
+                Cloudflare Email Routing delivers raw RFC-5322 emails for <code>*@{virtualDomain}</code> via <code>infra/cloudflare-email-worker.js</code> with full per-email Worker logs. Outbound replies continue via Mailjet v3.1.
               </p>
-              <button
-                type="button"
-                disabled={isProvisioningEmailRoute}
-                onClick={async () => {
-                  setIsProvisioningEmailRoute(true);
-                  setError('');
-                  setNotice('');
-                  try {
-                    const res = await provisionAdminEmailParseRoute();
-                    setNotice(`Mailjet Parse Route verified (${res.status}).`);
-                    addLog('success', `Mailjet Parse Route verified: ${res.status}`);
-                    await loadAll();
-                  } catch (err: any) {
-                    setError(err.message || 'Failed to provision Mailjet Parse Route');
-                  } finally {
-                    setIsProvisioningEmailRoute(false);
-                  }
-                }}
-                className="shrink-0 px-3 py-1.5 rounded-lg bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold transition disabled:opacity-50 cursor-pointer"
-              >
-                {isProvisioningEmailRoute ? 'Provisioning...' : 'Verify / Provision Parse Route'}
-              </button>
-            </div>
+            )}
 
             <div className="pt-3 border-t border-slate-100 space-y-2">
               <div className="text-[11px] font-semibold text-slate-700">Test Agent Email Routing</div>
@@ -1039,6 +1071,52 @@ export const AdminAgentFleetTab: React.FC = () => {
                   ))}
                 </div>
               )}
+              {gatewayHealth.email_gateway.all_parse_routes && gatewayHealth.email_gateway.all_parse_routes.length > 0 && (
+                <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-[11px] space-y-1">
+                  <div className="font-semibold text-slate-700">Mailjet Parse Routes ({gatewayHealth.email_gateway.all_parse_routes.length}):</div>
+                  {gatewayHealth.email_gateway.all_parse_routes.map((rt, idx) => (
+                    <div key={idx} className="font-mono text-slate-600 truncate">
+                      #{rt.id} {rt.email || '(no email)'} -&gt; {rt.url}
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div className="pt-2 space-y-1.5">
+                <div className="text-[11px] font-semibold text-slate-700">Send Outbound Diagnostic Email (Mailjet v3.1)</div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="email"
+                    value={diagEmail}
+                    onChange={(e) => setDiagEmail(e.target.value)}
+                    placeholder="your-personal@gmail.com"
+                    className="flex-1 px-2.5 py-1.5 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-[#0284C7]"
+                  />
+                  <button
+                    type="button"
+                    disabled={isSendingDiagEmail || !diagEmail.trim()}
+                    onClick={async () => {
+                      setIsSendingDiagEmail(true);
+                      setDiagEmailResult(null);
+                      try {
+                        const res = await sendAdminTestEmail(diagEmail.trim());
+                        setDiagEmailResult(res);
+                      } catch (err: any) {
+                        setDiagEmailResult({ success: false, response_text: err.message || 'Send failed' });
+                      } finally {
+                        setIsSendingDiagEmail(false);
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold transition disabled:opacity-50 cursor-pointer"
+                  >
+                    {isSendingDiagEmail ? 'Sending...' : 'Send Test'}
+                  </button>
+                </div>
+                {diagEmailResult && (
+                  <div className={`p-2 rounded-lg text-[11px] font-mono border break-all ${diagEmailResult.success ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-rose-50 border-rose-200 text-rose-900'}`}>
+                    HTTP {diagEmailResult.status_code ?? 'ERR'} | from={diagEmailResult.from_email} | {diagEmailResult.response_text}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
 

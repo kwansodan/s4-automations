@@ -1,0 +1,6 @@
+name = "s4-agent-email-worker"
+main = "cloudflare-email-worker.js"
+compatibility_date = "2026-01-01"
+
+[vars]
+S4_WEBHOOK_URL = "https://aut.service4gh.com/api/v1/agents/webhooks/email/raw"

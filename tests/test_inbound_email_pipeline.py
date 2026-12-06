@@ -167,6 +167,7 @@ async def test_mailjet_inbound_readiness_detects_missing_mx_and_ready_state():
     """MailjetService.check_inbound_email_readiness reports DNS_MX_MISSING vs READY accurately."""
     with (
         patch.object(settings, "MOCK_MODE", False),
+        patch.object(settings, "INBOUND_EMAIL_PROVIDER", "mailjet"),
         patch.object(settings, "MAILJET_API_KEY", "mj_key"),
         patch.object(settings, "MAILJET_SECRET_KEY", "mj_sec"),
         patch.object(MailjetService, "_lookup_mx_records", return_value=[]),
@@ -185,6 +186,7 @@ async def test_mailjet_inbound_readiness_detects_missing_mx_and_ready_state():
 
     with (
         patch.object(settings, "MOCK_MODE", False),
+        patch.object(settings, "INBOUND_EMAIL_PROVIDER", "mailjet"),
         patch.object(settings, "MAILJET_API_KEY", "mj_key"),
         patch.object(settings, "MAILJET_SECRET_KEY", "mj_sec"),
         patch.object(MailjetService, "_lookup_mx_records", return_value=["parse.mailjet.com"]),
@@ -450,8 +452,136 @@ def test_admin_gateway_health_includes_recent_inbound_emails():
         assert res.status_code == 200, res.text
         eg = res.json()["email_gateway"]
         assert "recent_inbound_emails" in eg
+        assert "all_parse_routes" in eg
         assert any(m["sender"] == f"gmail_user_{suffix}@gmail.com" and m["delivery_dispatched"] is True for m in eg["recent_inbound_emails"])
     finally:
         app.dependency_overrides.update(saved)
+
+
+def test_admin_send_test_reply_diagnostic_endpoint():
+    """POST /api/v1/admin/email-gateway/send-test-reply returns Mailjet diagnostic status."""
+    from app.services.auth_service import AuthService
+
+    client = TestClient(app)
+    saved = dict(app.dependency_overrides)
+    app.dependency_overrides.clear()
+    try:
+        token = AuthService._create_token(settings.AUTH_EMAIL, role="admin")
+        res = client.post(
+            "/api/v1/admin/email-gateway/send-test-reply",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"to_email": "test@gmail.com"},
+        )
+        assert res.status_code == 200, res.text
+        data = res.json()
+        assert data["success"] is True
+        assert data["to_email"] == "test@gmail.com"
+    finally:
+        app.dependency_overrides.update(saved)
+
+
+@pytest.mark.asyncio
+async def test_cloudflare_inbound_readiness_check():
+    """Cloudflare provider checks *.mx.cloudflare.net MX records without requiring Mailjet Parse."""
+    with (
+        patch.object(settings, "INBOUND_EMAIL_PROVIDER", "cloudflare"),
+        patch.object(MailjetService, "_lookup_mx_records", return_value=["route1.mx.cloudflare.net", "route2.mx.cloudflare.net"]),
+    ):
+        res = await MailjetService.check_inbound_email_readiness(
+            "agents.service4gh.com",
+            "https://aut.service4gh.com/api/v1/agents/webhooks/email/raw",
+        )
+        assert res["provider"] == "cloudflare"
+        assert res["mx_configured"] is True
+        assert res["status"] == "READY"
+
+
+def test_raw_rfc5322_webhook_with_pdf_attachment():
+    """POST /api/v1/agents/webhooks/email/raw verifies secret, parses .eml PDF attachment, and routes to agent."""
+    from email.message import EmailMessage
+
+    suffix = uuid.uuid4().hex[:6]
+    client_id = f"cli_cf_{suffix}"
+    agent_id = f"agt_cf_{suffix}"
+    client_name = f"CF Salon {suffix}"
+    agent_email = f"cf-salon-{suffix}-1.f-ap@agents.service4gh.com"
+
+    with Session(get_engine()) as session:
+        session.add(
+            ClientOrganization(
+                id=client_id,
+                organization_id="service_4_limited",
+                name=client_name,
+                industry="Beauty",
+                description="Cloudflare raw email test",
+                accounting_software="zoho_books",
+                is_active=True,
+            )
+        )
+        session.add(
+            AccountingAgent(
+                id=agent_id,
+                client_id=client_id,
+                organization_id="service_4_limited",
+                name="Accounts Payable Agent",
+                role_type="accounts_payable",
+                framework="f-ap",
+                agent_email=agent_email,
+                is_active=True,
+            )
+        )
+        session.commit()
+
+    msg = EmailMessage()
+    msg["From"] = "Vendor <vendor@gmail.com>"
+    msg["To"] = agent_email
+    msg["Subject"] = "March Vendor Invoice"
+    msg["Message-ID"] = f"<cf-{suffix}@gmail.com>"
+    msg.set_content("Please process the attached vendor invoice PDF.")
+    msg.add_attachment(b"%PDF-1.4\n%fake-cf-pdf\n", maintype="application", subtype="pdf", filename="vendor_bill.pdf")
+    raw_eml = msg.as_bytes()
+
+    client = TestClient(app)
+    with (
+        patch.object(settings, "INBOUND_EMAIL_WEBHOOK_SECRET", "cf-secret-123"),
+        patch(
+            "app.services.agent_comms_service.AgentCommsService.process_inbound_agent_message",
+            new=AsyncMock(return_value={"status": "PROCESSED", "delivery": {"sent": True}}),
+        ) as mock_process,
+    ):
+        bad_resp = client.post(
+            "/api/v1/agents/webhooks/email/raw",
+            content=raw_eml,
+            headers={
+                "Content-Type": "message/rfc822",
+                "X-Envelope-From": "vendor@gmail.com",
+                "X-Envelope-To": agent_email,
+                "X-S4-Webhook-Secret": "wrong-secret",
+            },
+        )
+        assert bad_resp.status_code == 401
+
+        ok_resp = client.post(
+            "/api/v1/agents/webhooks/email/raw",
+            content=raw_eml,
+            headers={
+                "Content-Type": "message/rfc822",
+                "X-Envelope-From": "vendor@gmail.com",
+                "X-Envelope-To": agent_email,
+                "X-S4-Webhook-Secret": "cf-secret-123",
+            },
+        )
+        assert ok_resp.status_code == 200, ok_resp.text
+        data = ok_resp.json()
+        assert data["success"] is True
+        assert mock_process.await_count == 1
+        kwargs = mock_process.call_args.kwargs
+        assert kwargs["sender_address"] == "vendor@gmail.com"
+        assert kwargs["recipient_address"] == agent_email
+        assert "Please process the attached vendor invoice PDF." in kwargs["body_text"]
+        assert len(kwargs["attachments"]) == 1
+        assert kwargs["attachments"][0]["filename"] == "vendor_bill.pdf"
+        assert kwargs["attachments"][0]["content_bytes"].startswith(b"%PDF-1.4")
+
 
 

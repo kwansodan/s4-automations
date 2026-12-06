@@ -5264,6 +5264,9 @@
     .hover\:bg-emerald-700:hover {
       background-color: var(--color-emerald-700);
     }
+    .hover\:bg-emerald-800:hover {
+      background-color: var(--color-emerald-800);
+    }
     .hover\:bg-emerald-900:hover {
       background-color: var(--color-emerald-900);
     }

@@ -3799,6 +3799,21 @@ export async function testAdminEmailRoute(recipientEmail: string): Promise<{
   return handleResponse(res, 'Test agent email route');
 }
 
+export async function sendAdminTestEmail(toEmail: string): Promise<{
+  success: boolean;
+  status_code?: number | null;
+  to_email: string;
+  from_email: string;
+  response_text: string;
+}> {
+  const res = await resilientFetch(`/api/v1/admin/email-gateway/send-test-reply`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+    body: JSON.stringify({ to_email: toEmail }),
+  });
+  return handleResponse(res, 'Send diagnostic test email');
+}
+
 export async function fetchStockAgentCatalog(params?: {
   scope?: string;
   section?: string;
