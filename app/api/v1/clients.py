@@ -813,8 +813,13 @@ async def add_or_update_pipeline(
             ag_name = str(pipe.get("name") or f"{client.name} {sec} Agent")
             is_pipe = p_id.startswith("pipe_")
             if not ag_row:
+                target_pk = p_id
+                if db.get(AccountingAgent, target_pk) is not None:
+                    target_pk = f"{client.id}__{p_id}"
+                    ag_row = db.get(AccountingAgent, target_pk)
+            if not ag_row:
                 ag_row = AccountingAgent(
-                    id=p_id,
+                    id=target_pk,
                     client_id=client.id,
                     organization_id=client.organization_id,
                     name=ag_name,

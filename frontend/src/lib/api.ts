@@ -3763,6 +3763,22 @@ export async function fetchAdminGatewayHealth(): Promise<GatewayHealthData> {
   return handleResponse(res, 'Fetch gateway health');
 }
 
+export async function provisionAdminEmailParseRoute(): Promise<{
+  success: boolean;
+  status: string;
+  mx_configured: boolean;
+  mx_records: string[];
+  expected_mx: string;
+  parse_route_configured: boolean;
+  parse_route_url?: string | null;
+}> {
+  const res = await resilientFetch(`/api/v1/admin/email-gateway/provision-parse-route`, {
+    method: 'POST',
+    headers: getAuthHeaders(),
+  });
+  return handleResponse(res, 'Provision Mailjet Parse Route');
+}
+
 export async function fetchStockAgentCatalog(params?: {
   scope?: string;
   section?: string;

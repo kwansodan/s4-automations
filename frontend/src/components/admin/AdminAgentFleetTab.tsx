@@ -36,6 +36,7 @@ import {
   fetchAdminAgentMessages,
   fetchAdminAgentRuns,
   fetchAdminGatewayHealth,
+  provisionAdminEmailParseRoute,
   fetchStockAgentCatalog,
   promoteAgentToStockTemplate,
   downloadVendorMasterTemplate,
@@ -77,6 +78,7 @@ export const AdminAgentFleetTab: React.FC = () => {
   const [selectedRun, setSelectedRun] = useState<AdminAgentRunEntry | null>(null);
 
   const [isLoading, setIsLoading] = useState(true);
+  const [isProvisioningEmailRoute, setIsProvisioningEmailRoute] = useState(false);
   const [isTriggering, setIsTriggering] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
@@ -904,11 +906,17 @@ export const AdminAgentFleetTab: React.FC = () => {
                 <Mail className="w-4 h-4 text-[#0284C7]" />
                 Inbound Email Gateway (Subdomain Parse)
               </h3>
-              <span className="px-2 py-0.5 rounded text-[10px] font-bold font-mono bg-emerald-50 text-emerald-700 border border-emerald-200">
-                {gatewayHealth.email_gateway.status || 'READY'}
+              <span
+                className={`px-2 py-0.5 rounded text-[10px] font-bold font-mono border ${
+                  gatewayHealth.email_gateway.status === 'READY'
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    : 'bg-amber-50 text-amber-700 border-amber-200'
+                }`}
+              >
+                {gatewayHealth.email_gateway.status || 'UNKNOWN'}
               </span>
             </div>
-            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-1">
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-1.5">
               <div>
                 <span className="font-mono text-slate-500">Virtual Domain: </span>
                 <span className="font-mono font-bold text-[#0284C7]">{virtualDomain}</span>
@@ -916,13 +924,54 @@ export const AdminAgentFleetTab: React.FC = () => {
               <div>
                 <span className="font-mono text-slate-500">Global Webhook URL: </span>
                 <span className="font-mono text-[11px] text-[#0F172A] break-all">
-                  https://aut.service4gh.com/api/v1/agents/webhooks/email
+                  {gatewayHealth.email_gateway.webhook_url || 'https://aut.service4gh.com/api/v1/agents/webhooks/email'}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-3 pt-1">
+                <span className={`font-mono text-[11px] font-semibold ${gatewayHealth.email_gateway.mx_configured ? 'text-emerald-700' : 'text-rose-700'}`}>
+                  DNS MX: {gatewayHealth.email_gateway.mx_configured ? `OK (${(gatewayHealth.email_gateway.mx_records || []).join(', ')})` : 'MISSING'}
+                </span>
+                <span className={`font-mono text-[11px] font-semibold ${gatewayHealth.email_gateway.parse_route_configured ? 'text-emerald-700' : 'text-amber-700'}`}>
+                  Mailjet Parse Route: {gatewayHealth.email_gateway.parse_route_configured ? 'ACTIVE' : 'NOT REGISTERED'}
                 </span>
               </div>
             </div>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              Mailjet MX records route all inbound messages sent to <code>@{virtualDomain}</code> to the webhooks above. The agent brain resolves tenant and agent identity automatically from virtual addresses.
-            </p>
+            {!gatewayHealth.email_gateway.mx_configured && (
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 space-y-1">
+                <div className="font-bold">Action Required in DNS (Microsoft / Azure DNS):</div>
+                <div>
+                  Add an <code className="font-mono font-bold">MX</code> record for host <code className="font-mono font-bold">agents</code> pointing to{' '}
+                  <code className="font-mono font-bold">{gatewayHealth.email_gateway.expected_mx || 'parse.mailjet.com'}</code> (Priority <code className="font-mono font-bold">10</code>).
+                </div>
+              </div>
+            )}
+            <div className="flex items-center justify-between gap-3">
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Mailjet MX records route inbound messages sent to <code>@{virtualDomain}</code> to the webhook above.
+              </p>
+              <button
+                type="button"
+                disabled={isProvisioningEmailRoute}
+                onClick={async () => {
+                  setIsProvisioningEmailRoute(true);
+                  setError('');
+                  setNotice('');
+                  try {
+                    const res = await provisionAdminEmailParseRoute();
+                    setNotice(`Mailjet Parse Route verified (${res.status}).`);
+                    addLog('success', `Mailjet Parse Route verified: ${res.status}`);
+                    await loadAll();
+                  } catch (err: any) {
+                    setError(err.message || 'Failed to provision Mailjet Parse Route');
+                  } finally {
+                    setIsProvisioningEmailRoute(false);
+                  }
+                }}
+                className="shrink-0 px-3 py-1.5 rounded-lg bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold transition disabled:opacity-50 cursor-pointer"
+              >
+                {isProvisioningEmailRoute ? 'Provisioning...' : 'Verify / Provision Parse Route'}
+              </button>
+            </div>
           </div>
 
           <div className="bg-white rounded-2xl border border-[#E2E8F0] p-5 shadow-xs space-y-4">

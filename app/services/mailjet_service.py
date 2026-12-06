@@ -189,3 +189,141 @@ class MailjetService:
         """
         text_content = f"Your S4 Automations verification code is: {otp_code}. It expires in 10 minutes."
         return await cls.send_email(to_email, subject, html_content, text_content)
+
+    MAILJET_PARSE_ROUTE_URL = "https://api.mailjet.com/v3/REST/parseroute"
+
+    @classmethod
+    def _lookup_mx_records(cls, domain: str) -> List[str]:
+        """Looks up MX hostnames for a domain using dnspython if installed, or nslookup fallback."""
+        clean_domain = (domain or "").strip().lower()
+        if not clean_domain:
+            return []
+        try:
+            import dns.resolver  # type: ignore
+            answers = dns.resolver.resolve(clean_domain, "MX", lifetime=3.0)
+            hosts = [str(r.exchange).rstrip(".").lower() for r in answers if getattr(r, "exchange", None)]
+            return sorted(set(hosts))
+        except Exception:
+            pass
+
+        try:
+            import re
+            import subprocess
+            proc = subprocess.run(
+                ["nslookup", "-type=mx", clean_domain],
+                capture_output=True,
+                text=True,
+                timeout=4,
+            )
+            output = (proc.stdout or "") + "\n" + (proc.stderr or "")
+            matches = re.findall(r"mail exchanger\s*=\s*([^\s\r\n]+)", output, flags=re.IGNORECASE)
+            hosts = [m.rstrip(".").lower() for m in matches if m]
+            return sorted(set(hosts))
+        except Exception as e:
+            logger.debug(f"MX lookup failed for {clean_domain}: {e}")
+            return []
+
+    @classmethod
+    async def check_inbound_email_readiness(cls, domain: str, webhook_url: str) -> Dict[str, Any]:
+        """Verifies both DNS MX routing and Mailjet Parse Route registration for inbound agent emails."""
+        clean_domain = (domain or settings.AGENT_EMAIL_DOMAIN or "agents.service4gh.com").strip().lower()
+        clean_webhook = (webhook_url or "").strip()
+
+        mx_records = cls._lookup_mx_records(clean_domain)
+        mx_configured = any("mailjet.com" in mx or "sendgrid" in mx or "cloudflare" in mx for mx in mx_records)
+
+        parse_route_configured = False
+        parse_route_url: Optional[str] = None
+        parse_route_id: Optional[Any] = None
+        parse_error: Optional[str] = None
+
+        if settings.MOCK_MODE:
+            return {
+                "domain": clean_domain,
+                "expected_mx": "parse.mailjet.com",
+                "mx_records": mx_records,
+                "mx_configured": mx_configured,
+                "parse_route_configured": False,
+                "parse_route_url": None,
+                "parse_route_id": None,
+                "status": "READY" if mx_configured else "DNS_MX_MISSING",
+                "mock_mode": True,
+            }
+
+        if settings.MAILJET_API_KEY and settings.MAILJET_SECRET_KEY:
+            try:
+                async with httpx.AsyncClient(timeout=10.0) as client:
+                    resp = await client.get(
+                        cls.MAILJET_PARSE_ROUTE_URL,
+                        auth=(settings.MAILJET_API_KEY, settings.MAILJET_SECRET_KEY),
+                    )
+                if resp.status_code == 200:
+                    data = resp.json() or {}
+                    routes = data.get("Data") or []
+                    for r in routes:
+                        r_email = str(r.get("Email") or "").lower()
+                        r_url = str(r.get("Url") or "").strip()
+                        if clean_domain in r_email or (clean_webhook and r_url == clean_webhook):
+                            parse_route_configured = True
+                            parse_route_url = r_url
+                            parse_route_id = r.get("ID")
+                            break
+                else:
+                    parse_error = f"Mailjet Parse API HTTP {resp.status_code}"
+            except Exception as e:
+                parse_error = str(e)
+        else:
+            parse_error = "MAILJET_API_KEY or MAILJET_SECRET_KEY not configured"
+
+        overall_status = (
+            "READY"
+            if (mx_configured and parse_route_configured)
+            else ("DNS_MX_MISSING" if not mx_configured else "PARSE_ROUTE_MISSING")
+        )
+        return {
+            "domain": clean_domain,
+            "expected_mx": "parse.mailjet.com",
+            "mx_records": mx_records,
+            "mx_configured": mx_configured,
+            "parse_route_configured": parse_route_configured,
+            "parse_route_url": parse_route_url,
+            "parse_route_id": parse_route_id,
+            "error": parse_error,
+            "status": overall_status,
+        }
+
+    @classmethod
+    async def ensure_parse_route(cls, domain: str, webhook_url: str) -> Dict[str, Any]:
+        """Creates or updates a Mailjet Parse Route for *@<domain> pointing to webhook_url."""
+        clean_domain = (domain or settings.AGENT_EMAIL_DOMAIN or "agents.service4gh.com").strip().lower()
+        clean_webhook = (webhook_url or "").strip()
+        if not clean_webhook:
+            raise ValueError("webhook_url is required")
+
+        if not (settings.MAILJET_API_KEY and settings.MAILJET_SECRET_KEY):
+            raise ValueError("MAILJET_API_KEY and MAILJET_SECRET_KEY must be configured to provision Mailjet Parse Route.")
+
+        readiness = await cls.check_inbound_email_readiness(clean_domain, clean_webhook)
+        auth = (settings.MAILJET_API_KEY, settings.MAILJET_SECRET_KEY)
+        payload = {"Email": f"*@{clean_domain}", "Url": clean_webhook}
+
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            if readiness.get("parse_route_id"):
+                resp = await client.put(
+                    f"{cls.MAILJET_PARSE_ROUTE_URL}/{readiness['parse_route_id']}",
+                    auth=auth,
+                    json=payload,
+                )
+            else:
+                resp = await client.post(
+                    cls.MAILJET_PARSE_ROUTE_URL,
+                    auth=auth,
+                    json=payload,
+                )
+
+        if resp.status_code not in (200, 201):
+            raise RuntimeError(f"Mailjet Parse Route API error ({resp.status_code}): {resp.text[:300]}")
+
+        updated = await cls.check_inbound_email_readiness(clean_domain, clean_webhook)
+        updated["provisioned"] = True
+        return updated

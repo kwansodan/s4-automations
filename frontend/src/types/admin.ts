@@ -207,16 +207,26 @@ export interface AdminAgentMessageEntry {
 export interface GatewayHealthData {
   email_gateway: {
     status: string;
+    domain?: string;
+    webhook_url?: string;
+    mailjet_configured?: boolean;
     smtp_configured: boolean;
     smtp_host?: string | null;
     smtp_port?: number | null;
-    imap_configured: boolean;
+    imap_configured?: boolean;
     imap_host?: string | null;
     agent_email_domain?: string | null;
-    poll_interval_seconds: number;
-    recent_outbound_24h: number;
-    recent_inbound_24h: number;
-    failed_24h: number;
+    poll_interval_seconds?: number;
+    recent_outbound_24h?: number;
+    recent_inbound_24h?: number;
+    failed_24h?: number;
+    mx_configured?: boolean;
+    mx_records?: string[];
+    expected_mx?: string;
+    parse_route_configured?: boolean;
+    parse_route_url?: string | null;
+    error?: string | null;
+    last_inbound_at?: string | null;
   };
   whatsapp_gateway: {
     status: string;

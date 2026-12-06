@@ -1472,14 +1472,28 @@ async def get_gateway_health(
         .limit(1)
     ).first()
 
+    from app.services.mailjet_service import MailjetService
+
     base_url = (settings.APP_BASE_URL or "https://aut.service4gh.com").rstrip("/")
+    webhook_url = f"{base_url}/api/v1/agents/webhooks/email"
+    readiness = await MailjetService.check_inbound_email_readiness(
+        domain=settings.AGENT_EMAIL_DOMAIN,
+        webhook_url=webhook_url,
+    )
     return {
         "email_gateway": {
             "domain": settings.AGENT_EMAIL_DOMAIN,
             "mailjet_configured": bool(settings.MAILJET_API_KEY and settings.MAILJET_SECRET_KEY),
             "smtp_configured": bool(settings.SMTP_HOST and settings.SMTP_FROM),
-            "webhook_url": f"{base_url}/api/v1/agents/webhooks/email",
+            "webhook_url": webhook_url,
             "last_inbound_at": latest_email.created_at.isoformat() if latest_email and latest_email.created_at else None,
+            "status": readiness.get("status", "UNKNOWN"),
+            "mx_configured": readiness.get("mx_configured", False),
+            "mx_records": readiness.get("mx_records", []),
+            "expected_mx": readiness.get("expected_mx", "parse.mailjet.com"),
+            "parse_route_configured": readiness.get("parse_route_configured", False),
+            "parse_route_url": readiness.get("parse_route_url"),
+            "error": readiness.get("error"),
         },
         "whatsapp_gateway": {
             "platform_number": settings.WHATSAPP_PLATFORM_NUMBER,
@@ -1490,6 +1504,27 @@ async def get_gateway_health(
             "last_inbound_at": latest_whatsapp.created_at.isoformat() if latest_whatsapp and latest_whatsapp.created_at else None,
         },
     }
+
+
+@router.post("/email-gateway/provision-parse-route", summary="Provision or Verify Mailjet Inbound Parse Route")
+async def provision_email_parse_route(
+    _admin_user: Dict[str, Any] = Depends(require_platform_admin),
+) -> Dict[str, Any]:
+    """Registers or updates *@<AGENT_EMAIL_DOMAIN> on Mailjet Parse API pointing to the global email webhook."""
+    from app.services.mailjet_service import MailjetService
+
+    base_url = (settings.APP_BASE_URL or "https://aut.service4gh.com").rstrip("/")
+    webhook_url = f"{base_url}/api/v1/agents/webhooks/email"
+    try:
+        result = await MailjetService.ensure_parse_route(
+            domain=settings.AGENT_EMAIL_DOMAIN,
+            webhook_url=webhook_url,
+        )
+        return {"success": True, **result}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=str(e))
 
 
 # -------------------------------------------------------------------------

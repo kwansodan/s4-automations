@@ -166,33 +166,39 @@ class AgentCommsService:
                     merged_items.append(item)
                     if session is not None:
                         try:
-                            # Persist newly found agent to accounting_agents table
-                            sec = str(item.get("section") or item.get("pipeline_type") or "AR").upper()
-                            ag_name = str(item.get("name") or f"{client.name} {sec} Agent")
-                            is_pipe = i_id.startswith("pipe_")
-                            new_row = AccountingAgent(
-                                id=i_id,
-                                client_id=client.id,
-                                organization_id=client.organization_id,
-                                name=ag_name,
-                                short_name=item.get("short_name") or ag_name,
-                                section=sec,
-                                is_stock_template=False,
-                                template_id=item.get("template_id"),
-                                description=item.get("description") or item.get("human_instructions"),
-                                badge=item.get("badge") or ("Client Pipeline" if is_pipe else "Custom Agent"),
-                                source_type=item.get("source_type") or "email",
-                                source_identifier=item.get("source_identifier") or item.get("folder_id"),
-                                schedule=item.get("schedule") or "Daily @ 08:00 UTC",
-                                human_instructions=item.get("human_instructions"),
-                                agent_email=item.get("agent_email"),
-                                is_active=bool(item.get("is_active", item.get("active", True))),
-                                config_metadata=item,
-                            )
-                            session.add(new_row)
-                            session.commit()
+                            existing_row = session.get(AccountingAgent, i_id)
+                            if existing_row is None:
+                                # Persist newly found agent to accounting_agents table inside a savepoint
+                                sec = str(item.get("section") or item.get("pipeline_type") or "AR").upper()
+                                ag_name = str(item.get("name") or f"{client.name} {sec} Agent")
+                                is_pipe = i_id.startswith("pipe_")
+                                with session.begin_nested():
+                                    new_row = AccountingAgent(
+                                        id=i_id,
+                                        client_id=client.id,
+                                        organization_id=client.organization_id,
+                                        name=ag_name,
+                                        short_name=item.get("short_name") or ag_name,
+                                        section=sec,
+                                        is_stock_template=False,
+                                        template_id=item.get("template_id"),
+                                        description=item.get("description") or item.get("human_instructions"),
+                                        badge=item.get("badge") or ("Client Pipeline" if is_pipe else "Custom Agent"),
+                                        source_type=item.get("source_type") or "email",
+                                        source_identifier=item.get("source_identifier") or item.get("folder_id"),
+                                        schedule=item.get("schedule") or "Daily @ 08:00 UTC",
+                                        human_instructions=item.get("human_instructions"),
+                                        agent_email=item.get("agent_email"),
+                                        is_active=bool(item.get("is_active", item.get("active", True))),
+                                        config_metadata=item,
+                                    )
+                                    session.add(new_row)
+                                session.commit()
                         except Exception:
-                            pass
+                            try:
+                                session.rollback()
+                            except Exception:
+                                pass
 
         enriched_list = [
             cls.enrich_agent_metadata(client.id, item, client.custom_config)
@@ -227,11 +233,14 @@ class AgentCommsService:
         if m_angle:
             clean_to = m_angle.group(1).strip().lower()
 
+        from app.models.db_models import AccountingAgent
+        from sqlalchemy import func
+
         # 0. Explicit hints if provided
         if client_id_hint:
             for c in clients:
                 if c.id == client_id_hint:
-                    agents = cls.sync_client_agents_list(c)
+                    agents = cls.sync_client_agents_list(c, session=session)
                     if agent_id_hint:
                         for ag in agents:
                             if ag.get("id") == agent_id_hint:
@@ -239,9 +248,28 @@ class AgentCommsService:
                     if agents:
                         return c, agents[0]
 
+        # 0b. Direct AccountingAgent table lookup on exact agent_email
+        if clean_to:
+            try:
+                db_ag = session.exec(
+                    select(AccountingAgent).where(
+                        func.lower(AccountingAgent.agent_email) == clean_to,
+                        AccountingAgent.is_stock_template == False,
+                    )
+                ).first()
+                if db_ag and db_ag.client_id:
+                    matched_client = next((c for c in clients if c.id == db_ag.client_id), None)
+                    if matched_client:
+                        agents = cls.sync_client_agents_list(matched_client, session=session)
+                        for ag in agents:
+                            if ag.get("id") == db_ag.id:
+                                return matched_client, ag
+            except Exception:
+                pass
+
         # 1. Exact match on agent_email or source_identifier across all clients
         for c in clients:
-            agents = cls.sync_client_agents_list(c)
+            agents = cls.sync_client_agents_list(c, session=session)
             for ag in agents:
                 ag_email = str(ag.get("agent_email") or "").strip().lower()
                 src_id = str(ag.get("source_identifier") or "").strip().lower()
@@ -256,14 +284,22 @@ class AgentCommsService:
             norm_c = slugify_token(prefix_client)
             norm_a = slugify_token(prefix_agent)
             for c in clients:
-                if slugify_token(c.id) == norm_c or norm_c in slugify_token(c.id):
-                    agents = cls.sync_client_agents_list(c)
+                cid_slug = slugify_token(c.id)
+                cname_slug = slugify_token(c.name)
+                if (
+                    cid_slug == norm_c
+                    or cname_slug == norm_c
+                    or norm_c in cid_slug
+                    or norm_c in cname_slug
+                    or (cname_slug and cname_slug in norm_c)
+                ):
+                    agents = cls.sync_client_agents_list(c, session=session)
                     for ag in agents:
                         if (
                             norm_a in slugify_token(ag.get("id", ""))
                             or norm_a in slugify_token(ag.get("name", ""))
                             or norm_a == slugify_token(ag.get("section", ""))
-                            or (norm_a in ("ap", "f-ap", "bills", "invoices") and str(ag.get("section", "")).upper() in ("AP", "F_AP"))
+                            or (norm_a in ("ap", "f-ap", "f_ap", "bills", "invoices") and str(ag.get("section", "")).upper() in ("AP", "F_AP"))
                             or (norm_a in ("ar", "slips", "sales") and str(ag.get("section", "")).upper() in ("AR", "DAILY_SLIPS"))
                             or (norm_a in ("bank", "treasury", "recon") and str(ag.get("section", "")).upper() == "BANK")
                             or (norm_a in ("gl", "closing") and str(ag.get("section", "")).upper() == "GL")
@@ -288,12 +324,14 @@ class AgentCommsService:
                     if agents:
                         return c, agents[0]
 
-        # 3. Match client.source_email or client_id in recipient address
+        # 3. Match client.source_email or client_id/name in recipient address
         for c in clients:
-            if (c.source_email and c.source_email.strip().lower() == clean_to) or (
-                slugify_token(c.id) in slugify_token(local_part)
+            if (
+                (c.source_email and c.source_email.strip().lower() == clean_to)
+                or (slugify_token(c.id) in slugify_token(local_part))
+                or (slugify_token(c.name) in slugify_token(local_part))
             ):
-                agents = cls.sync_client_agents_list(c)
+                agents = cls.sync_client_agents_list(c, session=session)
                 if agents:
                     return c, agents[0]
 
