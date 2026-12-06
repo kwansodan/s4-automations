@@ -932,9 +932,14 @@ export const AdminAgentFleetTab: React.FC = () => {
                   DNS MX: {gatewayHealth.email_gateway.mx_configured ? `OK (${(gatewayHealth.email_gateway.mx_records || []).join(', ')})` : 'MISSING'}
                 </span>
                 <span className={`font-mono text-[11px] font-semibold ${gatewayHealth.email_gateway.parse_route_configured ? 'text-emerald-700' : 'text-amber-700'}`}>
-                  Mailjet Parse Route: {gatewayHealth.email_gateway.parse_route_configured ? 'ACTIVE' : 'NOT REGISTERED'}
+                  Mailjet Parse Route: {gatewayHealth.email_gateway.parse_route_configured ? `ACTIVE (${gatewayHealth.email_gateway.parse_route_email || '*@' + virtualDomain})` : 'NOT REGISTERED'}
                 </span>
               </div>
+              {gatewayHealth.email_gateway.error && (
+                <div className="text-[11px] text-amber-800 font-mono pt-0.5">
+                  {gatewayHealth.email_gateway.error}
+                </div>
+              )}
             </div>
             {!gatewayHealth.email_gateway.mx_configured && (
               <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 space-y-1">

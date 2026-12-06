@@ -1493,6 +1493,7 @@ async def get_gateway_health(
             "expected_mx": readiness.get("expected_mx", "parse.mailjet.com"),
             "parse_route_configured": readiness.get("parse_route_configured", False),
             "parse_route_url": readiness.get("parse_route_url"),
+            "parse_route_email": readiness.get("parse_route_email"),
             "error": readiness.get("error"),
         },
         "whatsapp_gateway": {

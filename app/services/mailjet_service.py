@@ -194,7 +194,7 @@ class MailjetService:
 
     @classmethod
     def _lookup_mx_records(cls, domain: str) -> List[str]:
-        """Looks up MX hostnames for a domain using dnspython if installed, or nslookup fallback."""
+        """Looks up MX hostnames via dnspython, nslookup, or Google DNS-over-HTTPS fallback."""
         clean_domain = (domain or "").strip().lower()
         if not clean_domain:
             return []
@@ -202,7 +202,8 @@ class MailjetService:
             import dns.resolver  # type: ignore
             answers = dns.resolver.resolve(clean_domain, "MX", lifetime=3.0)
             hosts = [str(r.exchange).rstrip(".").lower() for r in answers if getattr(r, "exchange", None)]
-            return sorted(set(hosts))
+            if hosts:
+                return sorted(set(hosts))
         except Exception:
             pass
 
@@ -218,10 +219,30 @@ class MailjetService:
             output = (proc.stdout or "") + "\n" + (proc.stderr or "")
             matches = re.findall(r"mail exchanger\s*=\s*([^\s\r\n]+)", output, flags=re.IGNORECASE)
             hosts = [m.rstrip(".").lower() for m in matches if m]
-            return sorted(set(hosts))
+            if hosts:
+                return sorted(set(hosts))
+        except Exception:
+            pass
+
+        try:
+            resp = httpx.get(
+                "https://dns.google/resolve",
+                params={"name": clean_domain, "type": "MX"},
+                timeout=4.0,
+            )
+            if resp.status_code == 200:
+                answers = (resp.json() or {}).get("Answer") or []
+                hosts: List[str] = []
+                for ans in answers:
+                    if ans.get("type") == 15 and ans.get("data"):
+                        parts = str(ans["data"]).strip().split()
+                        host = parts[-1].rstrip(".").lower()
+                        if host:
+                            hosts.append(host)
+                return sorted(set(hosts))
         except Exception as e:
-            logger.debug(f"MX lookup failed for {clean_domain}: {e}")
-            return []
+            logger.debug(f"MX DoH lookup failed for {clean_domain}: {e}")
+        return []
 
     @classmethod
     async def check_inbound_email_readiness(cls, domain: str, webhook_url: str) -> Dict[str, Any]:
@@ -234,6 +255,7 @@ class MailjetService:
 
         parse_route_configured = False
         parse_route_url: Optional[str] = None
+        parse_route_email: Optional[str] = None
         parse_route_id: Optional[Any] = None
         parse_error: Optional[str] = None
 
@@ -245,6 +267,7 @@ class MailjetService:
                 "mx_configured": mx_configured,
                 "parse_route_configured": False,
                 "parse_route_url": None,
+                "parse_route_email": None,
                 "parse_route_id": None,
                 "status": "READY" if mx_configured else "DNS_MX_MISSING",
                 "mock_mode": True,
@@ -260,14 +283,25 @@ class MailjetService:
                 if resp.status_code == 200:
                     data = resp.json() or {}
                     routes = data.get("Data") or []
+                    fallback_route: Optional[Dict[str, Any]] = None
                     for r in routes:
-                        r_email = str(r.get("Email") or "").lower()
+                        r_email = str(r.get("Email") or "").strip().lower()
                         r_url = str(r.get("Url") or "").strip()
-                        if clean_domain in r_email or (clean_webhook and r_url == clean_webhook):
+                        if f"@{clean_domain}" in r_email:
                             parse_route_configured = True
                             parse_route_url = r_url
+                            parse_route_email = r_email
                             parse_route_id = r.get("ID")
                             break
+                        if clean_webhook and r_url == clean_webhook and fallback_route is None:
+                            fallback_route = r
+                    if not parse_route_configured and fallback_route is not None:
+                        parse_route_url = str(fallback_route.get("Url") or "").strip()
+                        parse_route_email = str(fallback_route.get("Email") or "").strip().lower()
+                        parse_route_id = fallback_route.get("ID")
+                        parse_error = (
+                            f"Existing Mailjet route is bound to '{parse_route_email}' instead of '*@{clean_domain}'."
+                        )
                 else:
                     parse_error = f"Mailjet Parse API HTTP {resp.status_code}"
             except Exception as e:
@@ -287,6 +321,7 @@ class MailjetService:
             "mx_configured": mx_configured,
             "parse_route_configured": parse_route_configured,
             "parse_route_url": parse_route_url,
+            "parse_route_email": parse_route_email,
             "parse_route_id": parse_route_id,
             "error": parse_error,
             "status": overall_status,
@@ -304,24 +339,26 @@ class MailjetService:
             raise ValueError("MAILJET_API_KEY and MAILJET_SECRET_KEY must be configured to provision Mailjet Parse Route.")
 
         readiness = await cls.check_inbound_email_readiness(clean_domain, clean_webhook)
-        auth = (settings.MAILJET_API_KEY, settings.MAILJET_SECRET_KEY)
-        payload = {"Email": f"*@{clean_domain}", "Url": clean_webhook}
+        if readiness.get("parse_route_configured") and readiness.get("parse_route_url") == clean_webhook:
+            readiness["provisioned"] = True
+            return readiness
 
+        auth = (settings.MAILJET_API_KEY, settings.MAILJET_SECRET_KEY)
         async with httpx.AsyncClient(timeout=10.0) as client:
-            if readiness.get("parse_route_id"):
+            if readiness.get("parse_route_configured") and readiness.get("parse_route_id"):
                 resp = await client.put(
                     f"{cls.MAILJET_PARSE_ROUTE_URL}/{readiness['parse_route_id']}",
                     auth=auth,
-                    json=payload,
+                    json={"Url": clean_webhook},
                 )
             else:
                 resp = await client.post(
                     cls.MAILJET_PARSE_ROUTE_URL,
                     auth=auth,
-                    json=payload,
+                    json={"Email": f"*@{clean_domain}", "Url": clean_webhook},
                 )
 
-        if resp.status_code not in (200, 201):
+        if resp.status_code not in (200, 201, 304):
             raise RuntimeError(f"Mailjet Parse Route API error ({resp.status_code}): {resp.text[:300]}")
 
         updated = await cls.check_inbound_email_readiness(clean_domain, clean_webhook)

@@ -225,6 +225,7 @@ export interface GatewayHealthData {
     expected_mx?: string;
     parse_route_configured?: boolean;
     parse_route_url?: string | null;
+    parse_route_email?: string | null;
     error?: string | null;
     last_inbound_at?: string | null;
   };
