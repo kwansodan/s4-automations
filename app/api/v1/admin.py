@@ -1480,6 +1480,13 @@ async def get_gateway_health(
         domain=settings.AGENT_EMAIL_DOMAIN,
         webhook_url=webhook_url,
     )
+    recent_unroutable_rows = db.exec(
+        select(AuditLog)
+        .where(AuditLog.action == "INBOUND_EMAIL_UNROUTABLE")
+        .order_by(desc(AuditLog.created_at))
+        .limit(5)
+    ).all()
+
     return {
         "email_gateway": {
             "domain": settings.AGENT_EMAIL_DOMAIN,
@@ -1495,6 +1502,15 @@ async def get_gateway_health(
             "parse_route_url": readiness.get("parse_route_url"),
             "parse_route_email": readiness.get("parse_route_email"),
             "error": readiness.get("error"),
+            "recent_unroutable_emails": [
+                {
+                    "recipient": (row.details or {}).get("recipient") or row.source_identifier,
+                    "sender": row.actor_email,
+                    "reason": (row.details or {}).get("reason"),
+                    "created_at": row.created_at.isoformat() if row.created_at else None,
+                }
+                for row in recent_unroutable_rows
+            ],
         },
         "whatsapp_gateway": {
             "platform_number": settings.WHATSAPP_PLATFORM_NUMBER,
@@ -1505,6 +1521,42 @@ async def get_gateway_health(
             "last_inbound_at": latest_whatsapp.created_at.isoformat() if latest_whatsapp and latest_whatsapp.created_at else None,
         },
     }
+
+
+@router.post("/email-gateway/test-route", summary="Test Virtual Agent Email Resolution")
+async def test_email_gateway_route(
+    payload: Dict[str, Any],
+    db: Session = Depends(get_db_session),
+    _admin_user: Dict[str, Any] = Depends(require_platform_admin),
+) -> Dict[str, Any]:
+    """Dry-run tests which client and agent a virtual email address resolves to."""
+    recipient = str(payload.get("recipient_email") or "").strip()
+    if not recipient or "@" not in recipient:
+        raise HTTPException(status_code=400, detail="Valid recipient_email is required.")
+    try:
+        client, agent = AgentCommsService.resolve_agent_by_email(
+            session=db,
+            recipient_email=recipient,
+            subject="Test Route",
+            body_text="Test Route",
+        )
+        return {
+            "resolved": True,
+            "recipient_email": recipient,
+            "client_id": client.id,
+            "client_name": client.name,
+            "agent_id": agent.get("id"),
+            "agent_name": agent.get("name"),
+            "agent_section": agent.get("section"),
+            "agent_email": agent.get("agent_email"),
+            "is_active": agent.get("is_active", agent.get("active", True)),
+        }
+    except ValueError as e:
+        return {
+            "resolved": False,
+            "recipient_email": recipient,
+            "error": str(e),
+        }
 
 
 @router.post("/email-gateway/provision-parse-route", summary="Provision or Verify Mailjet Inbound Parse Route")

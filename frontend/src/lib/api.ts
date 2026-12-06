@@ -3779,6 +3779,26 @@ export async function provisionAdminEmailParseRoute(): Promise<{
   return handleResponse(res, 'Provision Mailjet Parse Route');
 }
 
+export async function testAdminEmailRoute(recipientEmail: string): Promise<{
+  resolved: boolean;
+  recipient_email: string;
+  client_id?: string;
+  client_name?: string;
+  agent_id?: string;
+  agent_name?: string;
+  agent_section?: string;
+  agent_email?: string;
+  is_active?: boolean;
+  error?: string;
+}> {
+  const res = await resilientFetch(`/api/v1/admin/email-gateway/test-route`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+    body: JSON.stringify({ recipient_email: recipientEmail }),
+  });
+  return handleResponse(res, 'Test agent email route');
+}
+
 export async function fetchStockAgentCatalog(params?: {
   scope?: string;
   section?: string;

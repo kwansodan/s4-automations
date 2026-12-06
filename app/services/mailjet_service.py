@@ -50,6 +50,15 @@ class MailjetService:
         # 1. Try Mailjet REST API v3.1 if API keys are provided
         if settings.MAILJET_API_KEY and settings.MAILJET_SECRET_KEY and not settings.MOCK_MODE:
             try:
+                from email.utils import parseaddr
+
+                parsed_to_name, parsed_to_email = parseaddr(to_email or "")
+                clean_to_email = (parsed_to_email or to_email or "").strip()
+                clean_to_name = recipient_name or parsed_to_name or clean_to_email.split("@")[0]
+
+                parsed_rt_name, parsed_rt_email = parseaddr(reply_to_email or "")
+                clean_reply_to = (parsed_rt_email or reply_to_email or "").strip() if reply_to_email else None
+
                 message_obj: Dict[str, Any] = {
                     "From": {
                         "Email": settings.MAILJET_FROM_EMAIL or settings.effective_root_admin_email,
@@ -57,8 +66,8 @@ class MailjetService:
                     },
                     "To": [
                         {
-                            "Email": to_email,
-                            "Name": recipient_name or to_email.split("@")[0],
+                            "Email": clean_to_email,
+                            "Name": clean_to_name,
                         }
                     ],
                     "Subject": subject,
@@ -66,10 +75,10 @@ class MailjetService:
                     "HTMLPart": html_content,
                 }
 
-                if reply_to_email:
+                if clean_reply_to:
                     message_obj["ReplyTo"] = {
-                        "Email": reply_to_email,
-                        "Name": reply_to_name or from_name or "Accounting Agent",
+                        "Email": clean_reply_to,
+                        "Name": reply_to_name or parsed_rt_name or from_name or "Accounting Agent",
                     }
 
                 headers_dict: Dict[str, str] = {}
@@ -88,9 +97,18 @@ class MailjetService:
                         auth=(settings.MAILJET_API_KEY, settings.MAILJET_SECRET_KEY),
                         json=payload,
                     )
+                    if response.status_code == 400 and "ReplyTo" in message_obj:
+                        logger.warning(f"Mailjet v3.1 rejected ReplyTo '{clean_reply_to}' ({response.text[:250]}). Retrying without ReplyTo...")
+                        retry_msg = dict(message_obj)
+                        retry_msg.pop("ReplyTo", None)
+                        response = await client.post(
+                            cls.MAILJET_API_URL,
+                            auth=(settings.MAILJET_API_KEY, settings.MAILJET_SECRET_KEY),
+                            json={"Messages": [retry_msg]},
+                        )
 
                 if response.status_code in [200, 201]:
-                    logger.info(f"Dispatched email to {to_email} via Mailjet REST API v3.1 (Status: {response.status_code})")
+                    logger.info(f"Dispatched email to {clean_to_email} via Mailjet REST API v3.1 (Status: {response.status_code})")
                     return True
                 else:
                     logger.warning(f"Mailjet REST API returned error status {response.status_code}: {response.text}. Attempting SMTP fallback...")

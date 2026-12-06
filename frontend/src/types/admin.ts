@@ -228,6 +228,12 @@ export interface GatewayHealthData {
     parse_route_email?: string | null;
     error?: string | null;
     last_inbound_at?: string | null;
+    recent_unroutable_emails?: Array<{
+      recipient: string;
+      sender?: string | null;
+      reason?: string | null;
+      created_at?: string | null;
+    }>;
   };
   whatsapp_gateway: {
     status: string;

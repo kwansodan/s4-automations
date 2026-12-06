@@ -37,6 +37,7 @@ import {
   fetchAdminAgentRuns,
   fetchAdminGatewayHealth,
   provisionAdminEmailParseRoute,
+  testAdminEmailRoute,
   fetchStockAgentCatalog,
   promoteAgentToStockTemplate,
   downloadVendorMasterTemplate,
@@ -79,6 +80,9 @@ export const AdminAgentFleetTab: React.FC = () => {
 
   const [isLoading, setIsLoading] = useState(true);
   const [isProvisioningEmailRoute, setIsProvisioningEmailRoute] = useState(false);
+  const [testRouteEmail, setTestRouteEmail] = useState('paulux-salon-1.f-ap@agents.service4gh.com');
+  const [isTestingRoute, setIsTestingRoute] = useState(false);
+  const [testRouteResult, setTestRouteResult] = useState<any | null>(null);
   const [isTriggering, setIsTriggering] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
@@ -976,6 +980,55 @@ export const AdminAgentFleetTab: React.FC = () => {
               >
                 {isProvisioningEmailRoute ? 'Provisioning...' : 'Verify / Provision Parse Route'}
               </button>
+            </div>
+
+            <div className="pt-3 border-t border-slate-100 space-y-2">
+              <div className="text-[11px] font-semibold text-slate-700">Test Agent Email Routing</div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="email"
+                  value={testRouteEmail}
+                  onChange={(e) => setTestRouteEmail(e.target.value)}
+                  placeholder="client-slug.f-ap@agents.service4gh.com"
+                  className="flex-1 px-2.5 py-1.5 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-[#0284C7]"
+                />
+                <button
+                  type="button"
+                  disabled={isTestingRoute}
+                  onClick={async () => {
+                    setIsTestingRoute(true);
+                    setTestRouteResult(null);
+                    try {
+                      const res = await testAdminEmailRoute(testRouteEmail);
+                      setTestRouteResult(res);
+                    } catch (err: any) {
+                      setTestRouteResult({ resolved: false, error: err.message || 'Test failed' });
+                    } finally {
+                      setIsTestingRoute(false);
+                    }
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold transition disabled:opacity-50 cursor-pointer"
+                >
+                  {isTestingRoute ? 'Testing...' : 'Test Route'}
+                </button>
+              </div>
+              {testRouteResult && (
+                <div className={`p-2.5 rounded-lg text-[11px] font-mono border ${testRouteResult.resolved ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-rose-50 border-rose-200 text-rose-900'}`}>
+                  {testRouteResult.resolved
+                    ? `Matched client '${testRouteResult.client_name}' (${testRouteResult.client_id}) -> agent '${testRouteResult.agent_name}' (${testRouteResult.agent_id}, active=${String(testRouteResult.is_active)})`
+                    : `Unroutable: ${testRouteResult.error}`}
+                </div>
+              )}
+              {gatewayHealth.email_gateway.recent_unroutable_emails && gatewayHealth.email_gateway.recent_unroutable_emails.length > 0 && (
+                <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] space-y-1">
+                  <div className="font-semibold text-amber-900">Recent Unroutable Inbound Emails:</div>
+                  {gatewayHealth.email_gateway.recent_unroutable_emails.map((u, idx) => (
+                    <div key={idx} className="font-mono text-amber-800 truncate">
+                      {u.recipient} ({u.sender || 'unknown'}) - {u.reason}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
 

@@ -125,7 +125,9 @@ async def _parse_inbound_email_request(request: Request) -> Dict[str, Any]:
         except Exception:
             raw_data = {}
 
-    sender = str(
+    from email.utils import getaddresses, parseaddr
+
+    raw_sender = str(
         raw_data.get("from_email")
         or raw_data.get("from")
         or raw_data.get("sender")
@@ -133,7 +135,10 @@ async def _parse_inbound_email_request(request: Request) -> Dict[str, Any]:
         or raw_data.get("Sender")
         or "accountant@service4gh.com"
     ).strip()
-    recipient = str(
+    _, parsed_sender = parseaddr(raw_sender)
+    sender = (parsed_sender or raw_sender).strip().lower()
+
+    raw_recipient = str(
         raw_data.get("to_email")
         or raw_data.get("to")
         or raw_data.get("recipient")
@@ -141,6 +146,9 @@ async def _parse_inbound_email_request(request: Request) -> Dict[str, Any]:
         or raw_data.get("Recipient")
         or ""
     ).strip()
+    parsed_recipients = [addr.strip().lower() for _, addr in getaddresses([raw_recipient]) if addr and "@" in addr]
+    agent_domain = (settings.AGENT_EMAIL_DOMAIN or "agents.service4gh.com").strip().lower()
+    recipient = next((r for r in parsed_recipients if agent_domain in r), parsed_recipients[0] if parsed_recipients else raw_recipient)
     subject = str(raw_data.get("subject") or raw_data.get("Subject") or "Agent Inquiry").strip()
     html_fallback = raw_data.get("html") or raw_data.get("Html-part") or ""
     body_text = str(
@@ -238,6 +246,10 @@ async def inbound_agent_email_webhook(
     """
     parsed = await _parse_inbound_email_request(request)
     raw_data = parsed["raw_data"]
+    logger.info(
+        f"Inbound email webhook received: sender='{parsed['sender']}' recipient='{parsed['recipient']}' "
+        f"subject='{parsed['subject'][:80]}' attachments={len(parsed['attachments'])}"
+    )
 
     try:
         client, agent = AgentCommsService.resolve_agent_by_email(
@@ -250,6 +262,22 @@ async def inbound_agent_email_webhook(
         )
     except ValueError as e:
         logger.warning(f"Inbound email could not be routed (recipient='{parsed['recipient']}'): {e}")
+        try:
+            AuditService.log(
+                client_id="platform",
+                action="INBOUND_EMAIL_UNROUTABLE",
+                actor_email=parsed["sender"],
+                details={
+                    "recipient": parsed["recipient"],
+                    "subject": parsed["subject"][:120],
+                    "attachments_count": len(parsed["attachments"]),
+                    "reason": str(e),
+                },
+                source_type="email_webhook",
+                source_identifier=parsed["recipient"] or "unknown",
+            )
+        except Exception:
+            pass
         return {
             "success": False,
             "status": "UNROUTABLE_RECIPIENT",
@@ -269,6 +297,10 @@ async def inbound_agent_email_webhook(
         attachments=parsed["attachments"],
         headers=parsed["headers"],
         send_external_reply=True,
+    )
+    logger.info(
+        f"Inbound email processed for client='{client.id}' agent='{agent.get('id')}': "
+        f"status={result.get('status')} delivery={result.get('delivery')}"
     )
     return {"success": True, "status": "PROCESSED", **result}
 

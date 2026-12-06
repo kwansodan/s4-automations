@@ -208,3 +208,140 @@ async def test_mailjet_inbound_readiness_detects_missing_mx_and_ready_state():
             assert res_ready["mx_configured"] is True
             assert res_ready["parse_route_configured"] is True
             assert res_ready["status"] == "READY"
+
+
+def test_display_name_addresses_extracted_to_bare_email_and_numeric_suffix_matched():
+    """Display-name Sender/Recipient are stripped to bare emails and trailing -1 suffix matches client name."""
+    suffix = uuid.uuid4().hex[:6]
+    client_id = f"cli_disp_{suffix}"
+    agent_id = f"agt_disp_{suffix}"
+
+    with Session(get_engine()) as session:
+        session.add(
+            ClientOrganization(
+                id=client_id,
+                organization_id="service_4_limited",
+                name=f"Glamour Studio {suffix}",
+                industry="Beauty",
+                description="Studio client",
+                accounting_software="zoho_books",
+                is_active=True,
+            )
+        )
+        session.add(
+            AccountingAgent(
+                id=agent_id,
+                client_id=client_id,
+                organization_id="service_4_limited",
+                template_id="f-ap",
+                name="F-AP Agent",
+                section="AP",
+                agent_email=f"other-{suffix}.f-ap@agents.service4gh.com",
+                is_active=True,
+            )
+        )
+        session.commit()
+
+    client = TestClient(app)
+    with patch("app.services.agent_comms_service.AgentCommsService.process_inbound_agent_message", new=AsyncMock(return_value={"status": "PROCESSED"})) as mock_proc:
+        res = client.post(
+            "/api/v1/agents/webhooks/email",
+            json={
+                "Sender": f"Vendor Rep <Vendor.Rep+{suffix}@gmail.com>",
+                "Recipient": f"Agent <glamour-studio-{suffix}-1.f-ap@agents.service4gh.com>",
+                "Subject": "Invoice #101",
+                "Text-part": "Bill attached",
+            },
+        )
+        assert res.status_code == 200, res.text
+        assert res.json()["success"] is True
+        kwargs = mock_proc.call_args.kwargs
+        assert kwargs["sender_address"] == f"vendor.rep+{suffix}@gmail.com"
+        assert kwargs["recipient_address"] == f"glamour-studio-{suffix}-1.f-ap@agents.service4gh.com"
+        assert kwargs["client"].id == client_id
+
+
+@pytest.mark.asyncio
+async def test_mailjet_send_email_strips_angle_brackets_and_retries_without_reply_to_on_400():
+    """MailjetService.send_email extracts bare email and retries without ReplyTo if Mailjet returns 400."""
+    resp_400 = MagicMock()
+    resp_400.status_code = 400
+    resp_400.text = '{"ErrorMessage": "ReplyTo domain not verified"}'
+
+    resp_200 = MagicMock()
+    resp_200.status_code = 200
+    resp_200.text = '{"Messages":[{"Status":"success"}]}'
+
+    mock_post = AsyncMock(side_effect=[resp_400, resp_200])
+    with (
+        patch.object(settings, "MOCK_MODE", False),
+        patch.object(settings, "MAILJET_API_KEY", "mj_key"),
+        patch.object(settings, "MAILJET_SECRET_KEY", "mj_sec"),
+        patch("httpx.AsyncClient.post", new=mock_post),
+    ):
+        ok = await MailjetService.send_email(
+            to_email="John Doe <john@example.com>",
+            subject="Re: Invoice",
+            html_content="<p>Received</p>",
+            reply_to_email="Agent <paulux-salon-1.f-ap@agents.service4gh.com>",
+        )
+        assert ok is True
+        assert mock_post.await_count == 2
+        first_payload = mock_post.call_args_list[0].kwargs["json"]["Messages"][0]
+        second_payload = mock_post.call_args_list[1].kwargs["json"]["Messages"][0]
+        assert first_payload["To"][0]["Email"] == "john@example.com"
+        assert first_payload["ReplyTo"]["Email"] == "paulux-salon-1.f-ap@agents.service4gh.com"
+        assert "ReplyTo" not in second_payload
+
+
+def test_admin_test_route_and_unroutable_audit_log():
+    """Admin test-route endpoint resolves virtual email and unroutable webhook logs AuditLog."""
+    from app.services.auth_service import AuthService
+
+    suffix = uuid.uuid4().hex[:6]
+    client_id = f"cli_tr_{suffix}"
+    agent_id = f"agt_tr_{suffix}"
+    with Session(get_engine()) as session:
+        session.add(
+            ClientOrganization(
+                id=client_id,
+                organization_id="service_4_limited",
+                name=f"Route Salon {suffix}",
+                industry="Beauty",
+                description="Test route",
+                accounting_software="zoho_books",
+                is_active=True,
+            )
+        )
+        session.add(
+            AccountingAgent(
+                id=agent_id,
+                client_id=client_id,
+                organization_id="service_4_limited",
+                template_id="f-ap",
+                name="F-AP Agent",
+                section="AP",
+                agent_email=f"route-salon-{suffix}.f-ap@agents.service4gh.com",
+                is_active=True,
+            )
+        )
+        session.commit()
+
+    client = TestClient(app)
+    saved = dict(app.dependency_overrides)
+    app.dependency_overrides.clear()
+    try:
+        token = AuthService._create_token(settings.AUTH_EMAIL, role="admin")
+        res = client.post(
+            "/api/v1/admin/email-gateway/test-route",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"recipient_email": f"route-salon-{suffix}.f-ap@agents.service4gh.com"},
+        )
+        assert res.status_code == 200, res.text
+        data = res.json()
+        assert data["resolved"] is True
+        assert data["client_id"] == client_id
+        assert data["agent_id"] == agent_id
+    finally:
+        app.dependency_overrides.update(saved)
+

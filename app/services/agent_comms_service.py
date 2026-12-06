@@ -282,13 +282,17 @@ class AgentCommsService:
         if "." in base_local:
             prefix_client, prefix_agent = base_local.split(".", 1)
             norm_c = slugify_token(prefix_client)
+            norm_c_base = re.sub(r"_[0-9]+$", "", norm_c)
             norm_a = slugify_token(prefix_agent)
             for c in clients:
                 cid_slug = slugify_token(c.id)
                 cname_slug = slugify_token(c.name)
+                cid_base = re.sub(r"_[0-9]+$", "", cid_slug)
+                cname_base = re.sub(r"_[0-9]+$", "", cname_slug)
                 if (
                     cid_slug == norm_c
                     or cname_slug == norm_c
+                    or (norm_c_base and (cid_base == norm_c_base or cname_base == norm_c_base))
                     or norm_c in cid_slug
                     or norm_c in cname_slug
                     or (cname_slug and cname_slug in norm_c)
