@@ -1029,6 +1029,16 @@ export const AdminAgentFleetTab: React.FC = () => {
                   ))}
                 </div>
               )}
+              {gatewayHealth.email_gateway.recent_inbound_emails && gatewayHealth.email_gateway.recent_inbound_emails.length > 0 && (
+                <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-[11px] space-y-1">
+                  <div className="font-semibold text-slate-700">Recent Inbound Emails:</div>
+                  {gatewayHealth.email_gateway.recent_inbound_emails.map((m, idx) => (
+                    <div key={idx} className="font-mono text-slate-600 truncate">
+                      {m.sender} -&gt; {m.recipient} | att={m.attachments_count} | reply={String(m.delivery_dispatched ?? 'pending')}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
 

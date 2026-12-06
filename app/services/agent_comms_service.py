@@ -1858,6 +1858,13 @@ class AgentCommsService:
             attachments=[],
             ai_metadata=outbound_meta,
         )
+        inbound_msg.ai_metadata = dict(inbound_msg.ai_metadata or {})
+        inbound_msg.ai_metadata["delivery_dispatched"] = bool(delivery_info.get("dispatched"))
+        inbound_msg.ai_metadata["delivery_channel"] = delivery_info.get("channel")
+        inbound_msg.ai_metadata["delivery_to"] = delivery_info.get("to")
+        flag_modified(inbound_msg, "ai_metadata")
+        session.add(inbound_msg)
+
         session.add(outbound_msg)
         session.commit()
         session.refresh(outbound_msg)

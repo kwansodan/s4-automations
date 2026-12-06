@@ -1486,6 +1486,12 @@ async def get_gateway_health(
         .order_by(desc(AuditLog.created_at))
         .limit(5)
     ).all()
+    recent_inbound_rows = db.exec(
+        select(AgentMessage)
+        .where(AgentMessage.channel == "EMAIL", AgentMessage.direction == "INBOUND")
+        .order_by(desc(AgentMessage.created_at))
+        .limit(5)
+    ).all()
 
     return {
         "email_gateway": {
@@ -1510,6 +1516,20 @@ async def get_gateway_health(
                     "created_at": row.created_at.isoformat() if row.created_at else None,
                 }
                 for row in recent_unroutable_rows
+            ],
+            "recent_inbound_emails": [
+                {
+                    "client_id": msg.client_id,
+                    "agent_id": msg.agent_id,
+                    "sender": msg.sender_address,
+                    "recipient": msg.recipient_address,
+                    "subject": msg.subject,
+                    "attachments_count": len(msg.attachments or []),
+                    "triage_category": (msg.ai_metadata or {}).get("triage_category"),
+                    "delivery_dispatched": (msg.ai_metadata or {}).get("delivery_dispatched"),
+                    "created_at": msg.created_at.isoformat() if msg.created_at else None,
+                }
+                for msg in recent_inbound_rows
             ],
         },
         "whatsapp_gateway": {

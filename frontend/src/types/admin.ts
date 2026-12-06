@@ -234,6 +234,17 @@ export interface GatewayHealthData {
       reason?: string | null;
       created_at?: string | null;
     }>;
+    recent_inbound_emails?: Array<{
+      client_id: string;
+      agent_id: string;
+      sender: string;
+      recipient: string;
+      subject?: string | null;
+      attachments_count: number;
+      triage_category?: string | null;
+      delivery_dispatched?: boolean | null;
+      created_at?: string | null;
+    }>;
   };
   whatsapp_gateway: {
     status: string;

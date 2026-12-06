@@ -345,3 +345,113 @@ def test_admin_test_route_and_unroutable_audit_log():
     finally:
         app.dependency_overrides.update(saved)
 
+
+def test_mailjet_parts_and_attachment1_top_level_parsing_and_background_queue():
+    """Mailjet v3 Parts + Attachment1 format is decoded and queued in production mode without timeout."""
+    suffix = uuid.uuid4().hex[:6]
+    client_id = f"cli_parts_{suffix}"
+    agent_id = f"agt_parts_{suffix}"
+    pdf_bytes = b"%PDF-1.4 mailjet-parts-test"
+    b64_pdf = base64.b64encode(pdf_bytes).decode("ascii")
+
+    with Session(get_engine()) as session:
+        session.add(
+            ClientOrganization(
+                id=client_id,
+                organization_id="service_4_limited",
+                name=f"Parts Salon {suffix}",
+                industry="Beauty",
+                description="Parts test",
+                accounting_software="zoho_books",
+                is_active=True,
+            )
+        )
+        session.add(
+            AccountingAgent(
+                id=agent_id,
+                client_id=client_id,
+                organization_id="service_4_limited",
+                template_id="f-ap",
+                name="F-AP Agent",
+                section="AP",
+                agent_email=f"parts-salon-{suffix}.f-ap@agents.service4gh.com",
+                is_active=True,
+            )
+        )
+        session.commit()
+
+    client = TestClient(app)
+    payload = {
+        "Sender": "user@gmail.com",
+        "Recipient": f"parts-salon-{suffix}.f-ap@agents.service4gh.com",
+        "Subject": "Gmail Vendor Bill",
+        "Text-part": "Attached bill",
+        "Parts": [
+            {
+                "Headers": {
+                    "Content-Type": ['application/pdf; name="gmail_bill.pdf"'],
+                    "Content-Disposition": ['attachment; filename="gmail_bill.pdf"'],
+                },
+                "ContentRef": "Attachment1",
+            }
+        ],
+        "Attachment1": b64_pdf,
+    }
+
+    with (
+        patch.object(settings, "MOCK_MODE", False),
+        patch.object(settings, "ENVIRONMENT", "production"),
+        patch("app.services.agent_comms_service.AgentCommsService.process_inbound_agent_message", new=AsyncMock(return_value={"status": "PROCESSED"})) as mock_proc,
+    ):
+        res = client.post("/api/v1/agents/webhooks/email", json=payload)
+        assert res.status_code == 200, res.text
+        data = res.json()
+        assert data["success"] is True
+        assert data["status"] == "QUEUED"
+        assert data["attachments_count"] == 1
+        mock_proc.assert_awaited_once()
+        kwargs = mock_proc.call_args.kwargs
+        assert kwargs["attachments"][0]["filename"] == "gmail_bill.pdf"
+        assert kwargs["attachments"][0]["content_bytes"] == pdf_bytes
+
+
+def test_admin_gateway_health_includes_recent_inbound_emails():
+    """GET /api/v1/admin/gateway-health includes recent_inbound_emails from AgentMessage."""
+    from app.services.auth_service import AuthService
+
+    suffix = uuid.uuid4().hex[:6]
+    with Session(get_engine()) as session:
+        session.add(
+            AgentMessage(
+                client_id="paulux_salon_1",
+                agent_id="agent_paulux_salon_1_f_ap",
+                agent_name="Paulux Salon 1 F-AP Agent",
+                channel="EMAIL",
+                direction="INBOUND",
+                sender_address=f"gmail_user_{suffix}@gmail.com",
+                recipient_address="paulux-salon-1.f-ap@agents.service4gh.com",
+                subject="Bill PDF",
+                body_text="Attached",
+                attachments=[{"filename": "bill.pdf"}],
+                ai_metadata={"delivery_dispatched": True, "triage_category": "VENDOR_INVOICE_SUBMISSION"},
+            )
+        )
+        session.commit()
+
+    client = TestClient(app)
+    saved = dict(app.dependency_overrides)
+    app.dependency_overrides.clear()
+    try:
+        token = AuthService._create_token(settings.AUTH_EMAIL, role="admin")
+        res = client.get(
+            "/api/v1/admin/gateway-health",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert res.status_code == 200, res.text
+        eg = res.json()["email_gateway"]
+        assert "recent_inbound_emails" in eg
+        assert any(m["sender"] == f"gmail_user_{suffix}@gmail.com" and m["delivery_dispatched"] is True for m in eg["recent_inbound_emails"])
+    finally:
+        app.dependency_overrides.update(saved)
+
+

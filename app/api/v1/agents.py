@@ -2,7 +2,7 @@
 
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, UploadFile, File, Form
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response, UploadFile, File, Form
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 from sqlalchemy.orm.attributes import flag_modified
@@ -13,7 +13,7 @@ from app.api.deps import (
     verify_client_access,
 )
 from app.config import settings
-from app.db.session import get_db_session
+from app.db.session import get_db_session, get_engine
 from app.models.db_models import AgentMessage, ClientKnowledgeEntry, ClientOrganization, StagedTransaction
 from app.services.agent_comms_service import AgentCommsService
 from app.services.audit_service import AuditService
@@ -193,6 +193,49 @@ async def _parse_inbound_email_request(request: Request) -> Dict[str, Any]:
             "content_bytes": raw_bytes,
             "size_bytes": len(raw_bytes) if raw_bytes else att.get("size_bytes", 0),
         })
+
+    # Mailjet Parse v3 JSON also uses Parts[] + top-level Attachment1, Attachment2, ...
+    import re as _re
+    parts_meta: Dict[str, Dict[str, str]] = {}
+    raw_parts = raw_data.get("Parts") or []
+    if isinstance(raw_parts, str):
+        try:
+            raw_parts = _json.loads(raw_parts)
+        except Exception:
+            raw_parts = []
+    for part in (raw_parts if isinstance(raw_parts, list) else []):
+        if not isinstance(part, dict):
+            continue
+        ref = str(part.get("ContentRef") or "").strip()
+        if not ref:
+            continue
+        p_headers = part.get("Headers") or {}
+        if isinstance(p_headers, dict):
+            ct_vals = p_headers.get("Content-Type") or p_headers.get("content-type") or []
+            cd_vals = p_headers.get("Content-Disposition") or p_headers.get("content-disposition") or []
+            ct_str = ct_vals[0] if isinstance(ct_vals, list) and ct_vals else str(ct_vals or "")
+            cd_str = cd_vals[0] if isinstance(cd_vals, list) and cd_vals else str(cd_vals or "")
+            fname_m = _re.search(r'filename="?([^";]+)"?', cd_str, _re.I) or _re.search(r'name="?([^";]+)"?', ct_str, _re.I)
+            ctype = ct_str.split(";")[0].strip() if ct_str else "application/octet-stream"
+            parts_meta[ref] = {
+                "filename": fname_m.group(1).strip() if fname_m else f"{ref}.bin",
+                "content_type": ctype or "application/octet-stream",
+            }
+
+    for k, v in raw_data.items():
+        if _re.match(r"^Attachment\d+$", str(k), _re.I) and isinstance(v, str) and v.strip():
+            try:
+                raw_bytes = _b64.b64decode(v.strip())
+                meta = parts_meta.get(str(k), {})
+                normalized_attachments.append({
+                    "filename": meta.get("filename") or f"{k}.bin",
+                    "content_type": meta.get("content_type") or "application/octet-stream",
+                    "content_bytes": raw_bytes,
+                    "size_bytes": len(raw_bytes),
+                })
+            except Exception as part_err:
+                logger.warning(f"Failed decoding Mailjet {k} attachment: {part_err}")
+
     normalized_attachments.extend(multipart_attachments)
 
     raw_headers = raw_data.get("headers") or raw_data.get("Headers") or {}
@@ -234,9 +277,48 @@ async def _parse_inbound_email_request(request: Request) -> Dict[str, Any]:
     }
 
 
+async def _run_inbound_email_in_background(
+    client_id: str,
+    agent: Dict[str, Any],
+    sender_address: str,
+    recipient_address: str,
+    body_text: str,
+    subject: str,
+    attachments: List[Dict[str, Any]],
+    headers: Dict[str, Any],
+) -> None:
+    """Executes inbound email processing in a dedicated background DB session so Mailjet never times out."""
+    try:
+        with Session(get_engine()) as bg_db:
+            bg_client = bg_db.exec(select(ClientOrganization).where(ClientOrganization.id == client_id)).first()
+            if not bg_client:
+                logger.warning(f"Background email processor could not find client '{client_id}'.")
+                return
+            result = await AgentCommsService.process_inbound_agent_message(
+                session=bg_db,
+                client=bg_client,
+                agent=agent,
+                channel="EMAIL",
+                sender_address=sender_address,
+                recipient_address=recipient_address,
+                body_text=body_text,
+                subject=subject,
+                attachments=attachments,
+                headers=headers,
+                send_external_reply=True,
+            )
+            logger.info(
+                f"Background inbound email processed for client='{client_id}' agent='{agent.get('id')}': "
+                f"status={result.get('status')} delivery={result.get('delivery')}"
+            )
+    except Exception as bg_err:
+        logger.error(f"Background inbound email processing failed for client='{client_id}': {bg_err}", exc_info=True)
+
+
 @router.post("/webhooks/email", summary="Inbound Email Webhook for Dedicated Agent Email Addresses")
 async def inbound_agent_email_webhook(
     request: Request,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db_session),
 ) -> Dict[str, Any]:
     """
@@ -285,13 +367,36 @@ async def inbound_agent_email_webhook(
             "detail": str(e),
         }
 
+    resolved_recipient = parsed["recipient"] or str(agent.get("agent_email"))
+    is_live_prod = (not settings.MOCK_MODE) and (settings.ENVIRONMENT != "test")
+    if is_live_prod:
+        background_tasks.add_task(
+            _run_inbound_email_in_background,
+            client_id=client.id,
+            agent=agent,
+            sender_address=parsed["sender"],
+            recipient_address=resolved_recipient,
+            body_text=parsed["body_text"],
+            subject=parsed["subject"],
+            attachments=parsed["attachments"],
+            headers=parsed["headers"],
+        )
+        return {
+            "success": True,
+            "status": "QUEUED",
+            "client_id": client.id,
+            "agent_id": agent.get("id"),
+            "recipient": resolved_recipient,
+            "attachments_count": len(parsed["attachments"]),
+        }
+
     result = await AgentCommsService.process_inbound_agent_message(
         session=db,
         client=client,
         agent=agent,
         channel="EMAIL",
         sender_address=parsed["sender"],
-        recipient_address=parsed["recipient"] or str(agent.get("agent_email")),
+        recipient_address=resolved_recipient,
         body_text=parsed["body_text"],
         subject=parsed["subject"],
         attachments=parsed["attachments"],
