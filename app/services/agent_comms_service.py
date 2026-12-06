@@ -1716,6 +1716,12 @@ class AgentCommsService:
             record_usage=True,
         )
 
+        # Commit any pending writes before external LLM/email HTTP calls to avoid holding DB locks
+        try:
+            session.commit()
+        except Exception:
+            session.rollback()
+
         # 5. Generate AI Response
         reply_text = await cls._generate_ai_agent_reply(
             client=client,

@@ -451,8 +451,36 @@ class ZohoBooksService:
                 access_token = await self.get_access_token(force_refresh=True)
                 headers = self._get_headers(access_token)
                 response = await client.post(url, headers=headers, params=params, json=payload)
-            
-            response.raise_for_status()
+            if response.status_code == 400:
+                err_text = response.text
+                try:
+                    err_json = response.json()
+                    logger.warning(f"Zoho Books vendor contact creation 400 for '{vendor_name}': {err_json}")
+                    if err_json.get("code") == 3062 or "already exists" in str(err_json.get("message", "")).lower():
+                        lookup_resp = await client.get(
+                            url,
+                            headers=headers,
+                            params={"organization_id": self.org_id, "contact_name": vendor_name},
+                        )
+                        if lookup_resp.status_code == 200:
+                            contacts = lookup_resp.json().get("contacts", [])
+                            if contacts:
+                                c0 = contacts[0]
+                                existing = ZohoContact(
+                                    contact_id=str(c0.get("contact_id", "")),
+                                    contact_name=c0.get("contact_name", vendor_name),
+                                    company_name=c0.get("company_name", vendor_name),
+                                    email=c0.get("email", ""),
+                                    status=c0.get("status", "active"),
+                                )
+                                self._cached_contacts.append(existing)
+                                ZohoBooksService._tenant_contacts[self._tenant_key] = self._cached_contacts
+                                return existing
+                except Exception as lookup_err:
+                    logger.warning(f"Failed 3062 vendor lookup for '{vendor_name}': {lookup_err}")
+                logger.warning(f"Zoho Books vendor contact creation 400 body: {err_text[:300]}")
+
+            self._check_response(response, f"Zoho Books vendor contact creation for '{vendor_name}'")
             data = response.json()
             c = data.get("contact", {})
             new_vendor = ZohoContact(

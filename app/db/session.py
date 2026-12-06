@@ -57,7 +57,12 @@ def get_engine() -> Engine:
                         pool_pre_ping=True,
                         pool_size=10,
                         max_overflow=20,
-                        connect_args={"connect_timeout": 5},
+                        pool_recycle=1800,
+                        pool_timeout=15,
+                        connect_args={
+                            "connect_timeout": 5,
+                            "options": "-c lock_timeout=5000 -c statement_timeout=30000",
+                        },
                     )
                     with temp_engine.connect() as conn:
                         pass

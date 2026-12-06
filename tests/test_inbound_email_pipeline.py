@@ -613,5 +613,48 @@ def test_gemini_ap_bill_schema_has_no_additional_properties_and_normalizes_tax_b
     assert parsed.items[0].item_description == "Salon Shampoo"
 
 
+@pytest.mark.asyncio
+async def test_zoho_create_vendor_contact_resolves_3062_existing_contact():
+    """ZohoBooksService.create_vendor_contact resolves existing contact on 400/3062 without retrying."""
+    from app.services.zoho_service import ZohoBooksService
+
+    zoho = ZohoBooksService(
+        org_id="921962820",
+        client_id="cid",
+        client_secret="csec",
+        refresh_token="rtok",
+    )
+
+    resp_400 = MagicMock()
+    resp_400.status_code = 400
+    resp_400.text = '{"code": 3062, "message": "The contact Wash and Ready already exists."}'
+    resp_400.json.return_value = {"code": 3062, "message": "The contact Wash and Ready already exists."}
+
+    resp_lookup = MagicMock()
+    resp_lookup.status_code = 200
+    resp_lookup.json.return_value = {
+        "contacts": [
+            {
+                "contact_id": "99887766",
+                "contact_name": "Wash and Ready",
+                "company_name": "Wash and Ready",
+                "status": "active",
+            }
+        ]
+    }
+
+    with (
+        patch.object(zoho, "get_access_token", new=AsyncMock(return_value="tok_123")),
+        patch("httpx.AsyncClient.post", new=AsyncMock(return_value=resp_400)) as mock_post,
+        patch("httpx.AsyncClient.get", new=AsyncMock(return_value=resp_lookup)) as mock_get,
+    ):
+        contact = await zoho.create_vendor_contact("Wash and Ready")
+        assert contact.contact_id == "99887766"
+        assert contact.contact_name == "Wash and Ready"
+        assert mock_post.await_count == 1
+        assert mock_get.await_count == 1
+
+
+
 
 
