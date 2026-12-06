@@ -5,6 +5,7 @@ import re
 import asyncio
 from difflib import SequenceMatcher
 from typing import List, Dict, Optional, Any, Tuple
+from pydantic import BaseModel, Field
 from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_not_exception_type
 
 from app.config import settings
@@ -23,6 +24,16 @@ from app.utils.logging import get_logger
 from app.services.telemetry_service import record_api_call_sync
 
 logger = get_logger("ocr_service")
+
+
+class _GeminiTaxBreakdownItem(BaseModel):
+    tax_name: str
+    amount: float = 0.0
+
+
+class _GeminiOCRAPBillExtraction(OCRAPBillExtraction):
+    """Gemini Developer API compatible schema (replaces Dict[str, float] with typed list)."""
+    tax_breakdown: List[_GeminiTaxBreakdownItem] = Field(default_factory=list)
 
 
 class AIModelUnavailableException(RuntimeError):
@@ -347,7 +358,7 @@ Return strictly valid JSON conforming to the schema.
                     ],
                     config=types.GenerateContentConfig(
                         response_mime_type="application/json",
-                        response_schema=OCRAPBillExtraction,
+                        response_schema=_GeminiOCRAPBillExtraction,
                         temperature=0.1,
                     ),
                 )
@@ -416,6 +427,21 @@ Return strictly valid JSON conforming to the schema.
 
         if not isinstance(data, dict):
             data = {}
+
+        raw_tax = data.get("tax_breakdown")
+        if isinstance(raw_tax, list):
+            normalized_tax: Dict[str, float] = {}
+            for entry in raw_tax:
+                if isinstance(entry, dict):
+                    t_name = str(entry.get("tax_name") or entry.get("name") or "").strip()
+                    if t_name:
+                        try:
+                            normalized_tax[t_name] = float(entry.get("amount") or 0.0)
+                        except (TypeError, ValueError):
+                            normalized_tax[t_name] = 0.0
+            data["tax_breakdown"] = normalized_tax
+        elif not isinstance(raw_tax, dict):
+            data["tax_breakdown"] = {}
 
         # Default fallbacks
         if not data.get("vendor_name"):

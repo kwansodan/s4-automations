@@ -584,4 +584,30 @@ def test_raw_rfc5322_webhook_with_pdf_attachment():
         assert kwargs["attachments"][0]["content_bytes"].startswith(b"%PDF-1.4")
 
 
+def test_gemini_ap_bill_schema_has_no_additional_properties_and_normalizes_tax_breakdown():
+    """_GeminiOCRAPBillExtraction avoids additionalProperties and _safe_parse_bill_extraction normalizes tax_breakdown."""
+    import json
+    from app.services.ocr_service import GeminiOCRService, _GeminiOCRAPBillExtraction
+
+    schema_json = json.dumps(_GeminiOCRAPBillExtraction.model_json_schema())
+    assert "additionalProperties" not in schema_json
+
+    raw = json.dumps({
+        "vendor_name": "Acme Supplies",
+        "bill_date": "2026-09-01",
+        "bill_number": "INV-202609-007",
+        "subtotal_amount": 100.0,
+        "tax_breakdown": [
+            {"tax_name": "NHIL", "amount": 2.5},
+            {"tax_name": "VAT", "amount": 15.0},
+        ],
+        "total_tax_amount": 17.5,
+        "total_amount": 117.5,
+    })
+    parsed = GeminiOCRService()._safe_parse_bill_extraction(raw, "INV-202609-007.pdf")
+    assert parsed.vendor_name == "Acme Supplies"
+    assert parsed.tax_breakdown == {"NHIL": 2.5, "VAT": 15.0}
+
+
+
 

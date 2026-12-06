@@ -1681,6 +1681,10 @@ class AgentCommsService:
                     attachments=attachments or [],
                     explicit_human_command=True,
                 )
+                logger.info(
+                    f"Agentic brain finished for client='{client.id}' agent='{agent_id}': "
+                    f"run_id={(agent_run or {}).get('run_id')} actions={(agent_run or {}).get('actions_taken_count')}"
+                )
             except Exception as brain_err:
                 logger.warning(f"Agentic command execution notice on {norm_channel}: {brain_err}")
         elif learned_entries:
@@ -1799,6 +1803,7 @@ class AgentCommsService:
                     in_reply_to=msg_id_header,
                     references=ref_header,
                 )
+                logger.info(f"Inbound email reply dispatch for client='{client.id}' to='{target_email}': sent_ok={sent_ok}")
                 delivery_info = {"dispatched": sent_ok, "channel": "EMAIL", "to": target_email}
             elif target_channel == "WHATSAPP":
                 custom_cfg = client.custom_config or {}
@@ -2169,16 +2174,21 @@ Sender: {sender_address}.
 
         if settings.GEMINI_API_KEY and not settings.MOCK_MODE:
             try:
+                import asyncio as _asyncio
                 from google import genai
                 ai_client = genai.Client(api_key=settings.GEMINI_API_KEY)
-                resp = ai_client.models.generate_content(
-                    model=settings.GEMINI_MODEL or "gemini-2.5-flash",
-                    contents=f"{system_prompt}\n\nUser Message ({subject or 'Direct Message'}):\n{user_message}",
+                resp = await _asyncio.wait_for(
+                    _asyncio.to_thread(
+                        ai_client.models.generate_content,
+                        model=settings.GEMINI_MODEL or "gemini-2.5-flash",
+                        contents=f"{system_prompt}\n\nUser Message ({subject or 'Direct Message'}):\n{user_message}",
+                    ),
+                    timeout=25.0,
                 )
                 if resp and resp.text:
                     return resp.text.strip().replace("\u2014", "-")
             except Exception as e:
-                logger.debug(f"Gemini agent response fallback triggered: {e}")
+                logger.warning(f"Gemini agent response fallback triggered: {e}")
 
         # Deterministic, context-grounded AI response synthesizer
         parts: List[str] = [
