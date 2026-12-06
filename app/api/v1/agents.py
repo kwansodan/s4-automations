@@ -289,7 +289,7 @@ async def _run_inbound_email_in_background(
 ) -> None:
     """Executes inbound email processing in a dedicated background DB session so Mailjet never times out."""
     try:
-        with Session(get_engine()) as bg_db:
+        with Session(get_engine(), expire_on_commit=False) as bg_db:
             bg_client = bg_db.exec(select(ClientOrganization).where(ClientOrganization.id == client_id)).first()
             if not bg_client:
                 logger.warning(f"Background email processor could not find client '{client_id}'.")

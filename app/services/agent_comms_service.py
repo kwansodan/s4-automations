@@ -1670,6 +1670,11 @@ class AgentCommsService:
                     else "MANUAL_UI"
                 )
             )
+            # Release any pending row locks before running multi-turn brain execution
+            try:
+                session.commit()
+            except Exception:
+                session.rollback()
             try:
                 agent_run = await AgenticBrainService.plan_and_execute_goal(
                     db=session,
@@ -1687,6 +1692,10 @@ class AgentCommsService:
                 )
             except Exception as brain_err:
                 logger.warning(f"Agentic command execution notice on {norm_channel}: {brain_err}")
+                try:
+                    session.rollback()
+                except Exception:
+                    pass
         elif learned_entries:
             # Pure teaching instruction: reactively apply newly taught rules across existing unmapped items
             try:
@@ -1705,6 +1714,10 @@ class AgentCommsService:
                 agent_run = (react_res or {}).get("run")
             except Exception as react_err:
                 logger.warning(f"Reactive knowledge application notice: {react_err}")
+                try:
+                    session.rollback()
+                except Exception:
+                    pass
 
         # 4. Assemble Live Ledger Context + Client Knowledge Prompt
         ledger_context = cls._gather_live_agent_context(session, client, agent)

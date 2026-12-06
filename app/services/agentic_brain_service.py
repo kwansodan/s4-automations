@@ -472,31 +472,35 @@ class AgenticBrainService:
         summary_data: Dict[str, Any],
         trigger_type: str = "",
     ) -> None:
+        client_id = client.id
         try:
-            now_iso = datetime.now(timezone.utc).isoformat()
-            pipes = copy.deepcopy(list(client.pipelines or []))
-            agents = copy.deepcopy(list(client.agents or pipes))
-            for lst in (pipes, agents):
-                for item in lst:
-                    if str(item.get("id")) == str(agent_id):
-                        item["last_triggered_at"] = now_iso
-                        if str(trigger_type).upper() == "SCHEDULED_HEARTBEAT":
-                            item["last_heartbeat_at"] = now_iso
-                        item["total_runs_count"] = int(item.get("total_runs_count", 0)) + 1
-                        item["last_run_summary"] = copy.deepcopy(summary_data)
-            if pipes:
-                client.pipelines = pipes
-                flag_modified(client, "pipelines")
-            if agents:
-                client.agents = agents
-                flag_modified(client, "agents")
-            client.last_run_at = datetime.now(timezone.utc)
-            client.updated_at = datetime.now(timezone.utc)
-            db.add(client)
-            db.commit()
+            with Session(get_engine()) as meta_db:
+                meta_client = meta_db.get(ClientOrganization, client_id)
+                if not meta_client:
+                    return
+                now_iso = datetime.now(timezone.utc).isoformat()
+                pipes = copy.deepcopy(list(meta_client.pipelines or []))
+                agents = copy.deepcopy(list(meta_client.agents or pipes))
+                for lst in (pipes, agents):
+                    for item in lst:
+                        if str(item.get("id")) == str(agent_id):
+                            item["last_triggered_at"] = now_iso
+                            if str(trigger_type).upper() == "SCHEDULED_HEARTBEAT":
+                                item["last_heartbeat_at"] = now_iso
+                            item["total_runs_count"] = int(item.get("total_runs_count", 0)) + 1
+                            item["last_run_summary"] = copy.deepcopy(summary_data)
+                if pipes:
+                    meta_client.pipelines = pipes
+                    flag_modified(meta_client, "pipelines")
+                if agents:
+                    meta_client.agents = agents
+                    flag_modified(meta_client, "agents")
+                meta_client.last_run_at = datetime.now(timezone.utc)
+                meta_client.updated_at = datetime.now(timezone.utc)
+                meta_db.add(meta_client)
+                meta_db.commit()
         except Exception as e:
-            logger.warning(f"Failed updating agent run metadata for {client.id}/{agent_id}: {e}")
-            db.rollback()
+            logger.warning(f"Failed updating agent run metadata for {client_id}/{agent_id}: {e}")
 
     @classmethod
     def get_ledger_snapshot(cls, db: Session, client_id: str, section: str = "AR") -> Dict[str, Any]:

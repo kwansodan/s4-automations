@@ -655,6 +655,81 @@ async def test_zoho_create_vendor_contact_resolves_3062_existing_contact():
         assert mock_get.await_count == 1
 
 
+@pytest.mark.asyncio
+async def test_inbound_email_still_replies_when_brain_raises_db_error():
+    """process_inbound_agent_message rolls back cleanly and still dispatches email reply if brain raises."""
+    from app.services.agent_comms_service import AgentCommsService
+
+    suffix = uuid.uuid4().hex[:6]
+    client_id = f"cli_rb_{suffix}"
+    agent_id = f"agt_rb_{suffix}"
+    agent_email = f"rb-salon-{suffix}-1.f-ap@s4agents.uk"
+
+    with Session(get_engine(), expire_on_commit=False) as session:
+        c = ClientOrganization(
+            id=client_id,
+            organization_id="service_4_limited",
+            name=f"RB Salon {suffix}",
+            industry="Beauty",
+            description="Rollback test",
+            accounting_software="zoho_books",
+            is_active=True,
+        )
+        ag_obj = AccountingAgent(
+            id=agent_id,
+            client_id=client_id,
+            organization_id="service_4_limited",
+            name="Accounts Payable Agent",
+            role_type="accounts_payable",
+            framework="f-ap",
+            agent_email=agent_email,
+            is_active=True,
+        )
+        session.add(c)
+        session.add(ag_obj)
+        session.commit()
+
+        agent_dict = {
+            "id": agent_id,
+            "name": "Accounts Payable Agent",
+            "section": "AP",
+            "agent_email": agent_email,
+        }
+
+        with (
+            patch(
+                "app.services.agentic_brain_service.AgenticBrainService.plan_and_execute_goal",
+                new=AsyncMock(side_effect=RuntimeError("LockNotAvailable: canceling statement due to lock timeout")),
+            ),
+            patch(
+                "app.services.mailjet_service.MailjetService.send_email",
+                new=AsyncMock(return_value=True),
+            ) as mock_send,
+        ):
+            res = await AgentCommsService.process_inbound_agent_message(
+                session=session,
+                client=c,
+                agent=agent_dict,
+                channel="EMAIL",
+                sender_address="vendor@gmail.com",
+                recipient_address=agent_email,
+                body_text="Please process attached bill.",
+                subject="Invoice",
+                attachments=[{
+                    "filename": "bill.pdf",
+                    "content_type": "application/pdf",
+                    "content_bytes": b"%PDF-1.4\n%test\n",
+                    "size_bytes": 15,
+                }],
+                headers={"message-id": f"<rb-{suffix}@gmail.com>"},
+                send_external_reply=True,
+            )
+            assert res["success"] is True
+            assert res["delivery"]["dispatched"] is True
+            assert mock_send.await_count == 1
+
+
+
 
 
 
