@@ -504,6 +504,17 @@ async def _dispatch_inbound_email(
     return {"success": True, "status": "PROCESSED", **result}
 
 
+def _verify_inbound_email_webhook_secret(request: Request) -> None:
+    """Verifies X-S4-Webhook-Secret on inbound email webhooks when configured."""
+    import hmac as _hmac
+
+    expected_secret = (settings.INBOUND_EMAIL_WEBHOOK_SECRET or "").strip()
+    if expected_secret:
+        provided_secret = (request.headers.get("x-s4-webhook-secret") or "").strip()
+        if not provided_secret or not _hmac.compare_digest(provided_secret, expected_secret):
+            raise HTTPException(status_code=401, detail="Invalid or missing X-S4-Webhook-Secret header")
+
+
 @router.post("/webhooks/email/raw", summary="Raw RFC-5322 Inbound Email Webhook (Cloudflare Email Worker)")
 async def inbound_raw_agent_email_webhook(
     request: Request,
@@ -514,13 +525,7 @@ async def inbound_raw_agent_email_webhook(
     Receives raw RFC-5322 (.eml) email streams forwarded by Cloudflare Email Worker
     for any dedicated Agent email address (e.g. paulux-salon-1.f-ap@agents.service4gh.com).
     """
-    import hmac as _hmac
-
-    expected_secret = (settings.INBOUND_EMAIL_WEBHOOK_SECRET or "").strip()
-    if expected_secret:
-        provided_secret = (request.headers.get("x-s4-webhook-secret") or "").strip()
-        if not provided_secret or not _hmac.compare_digest(provided_secret, expected_secret):
-            raise HTTPException(status_code=401, detail="Invalid or missing X-S4-Webhook-Secret header")
+    _verify_inbound_email_webhook_secret(request)
 
     raw_bytes = await request.body()
     parsed = _parse_raw_rfc5322_email(
@@ -543,6 +548,7 @@ async def inbound_agent_email_webhook(
     (e.g. paulux-salon-1.f-ap@agents.service4gh.com).
     Supports JSON payloads, Mailjet Parse API, SendGrid Inbound Parse, and form-data.
     """
+    _verify_inbound_email_webhook_secret(request)
     parsed = await _parse_inbound_email_request(request)
     raw_data = parsed["raw_data"]
     return await _dispatch_inbound_email(
@@ -582,6 +588,7 @@ async def _handle_dedicated_email_inbound(
     agent_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Helper for routing tenant and agent dedicated email webhooks."""
+    _verify_inbound_email_webhook_secret(request)
     parsed = await _parse_inbound_email_request(request)
 
     try:

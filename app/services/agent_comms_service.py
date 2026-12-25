@@ -1263,6 +1263,20 @@ class AgentCommsService:
         # 1b. Sender Trust Tier Evaluation & Zero-Trust Security Gating
         from app.services.sender_domain_service import SenderDomainService
         trust_tier, tier_meta = SenderDomainService.classify_sender_trust_tier(session, client, sender_address)
+        if norm_channel == "EMAIL" and trust_tier in (
+            SenderDomainService.TIER_1_INTERNAL,
+            SenderDomainService.TIER_2_FIRM,
+        ):
+            norm_hdrs = {str(k).lower(): str(v).lower() for k, v in (headers or {}).items()}
+            auth_res = norm_hdrs.get("authentication-results", "") + " " + norm_hdrs.get("received-spf", "")
+            if any(tok in auth_res for tok in ("dmarc=fail", "spf=fail", "dkim=fail")):
+                logger.warning(
+                    f"Downgrading claimed internal sender '{sender_address}' to TIER_4_UNKNOWN due to failed email auth headers."
+                )
+                tier_meta = dict(tier_meta or {})
+                tier_meta["original_trust_tier"] = trust_tier
+                tier_meta["sender_auth_downgraded"] = True
+                trust_tier = SenderDomainService.TIER_4_UNKNOWN
         inbound_msg.ai_metadata = dict(inbound_msg.ai_metadata or {})
         inbound_msg.ai_metadata.update({
             "sender_trust_tier": trust_tier,
@@ -1675,16 +1689,32 @@ class AgentCommsService:
                 session.commit()
             except Exception:
                 session.rollback()
+            is_verified_internal_human = (
+                norm_channel == "IN_APP"
+                or trust_tier in (
+                    SenderDomainService.TIER_1_INTERNAL,
+                    SenderDomainService.TIER_2_FIRM,
+                )
+            )
+            effective_goal = (
+                (clean_body or f"Process {len(attachments or [])} inbound attachment(s)")
+                if is_verified_internal_human
+                else (
+                    f"Ingest and validate {len(attachments or [])} attached accounting document(s) only"
+                    if has_attachments
+                    else (clean_body or "")[:500]
+                )
+            )
             try:
                 agent_run = await AgenticBrainService.plan_and_execute_goal(
                     db=session,
                     client=client,
                     agent=agent,
-                    goal=clean_body or f"Process {len(attachments or [])} inbound attachment(s)",
+                    goal=effective_goal,
                     trigger_type=trigger_type,
                     trigger_source=sender_address,
                     attachments=attachments or [],
-                    explicit_human_command=True,
+                    explicit_human_command=is_verified_internal_human,
                 )
                 logger.info(
                     f"Agentic brain finished for client='{client.id}' agent='{agent_id}': "

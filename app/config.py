@@ -380,11 +380,10 @@ class Settings(BaseSettings):
 
 settings = Settings()
 
-if settings.ENVIRONMENT.lower() == "production":
-    if settings.AUTH_SECRET_KEY == "s4-bookkeeping-otp-secret-key-2026":
-        import warnings
-        warnings.warn(
-            "CRITICAL SECURITY ALERT: AUTH_SECRET_KEY is using the default development key in PRODUCTION! "
-            "Configure a strong random AUTH_SECRET_KEY in your hosting environment variables immediately.",
-            RuntimeWarning,
+if settings.ENVIRONMENT.lower() == "production" and not settings.MOCK_MODE:
+    _default_secret = "s4-bookkeeping-otp-secret-key-2026"
+    if settings.AUTH_SECRET_KEY == _default_secret or settings.SECRET_KEY == _default_secret:
+        raise RuntimeError(
+            "SECURITY ERROR: AUTH_SECRET_KEY / SECRET_KEY is using the default development key in PRODUCTION. "
+            "Configure strong random secrets in your environment variables before starting."
         )
