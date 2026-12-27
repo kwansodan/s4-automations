@@ -713,6 +713,19 @@ async def _handle_whatsapp_inbound(
     db: Session,
     client_id_hint: Optional[str] = None,
 ) -> Dict[str, Any]:
+    wa_secret = (settings.WHATSAPP_APP_SECRET or "").strip()
+    if wa_secret:
+        import hashlib as _hashlib
+        import hmac as _hmac
+
+        raw_wa_body = await request.body()
+        sig_header = (request.headers.get("x-hub-signature-256") or "").strip()
+        expected_sig = "sha256=" + _hmac.new(
+            wa_secret.encode("utf-8"), raw_wa_body, _hashlib.sha256
+        ).hexdigest()
+        if not sig_header or not _hmac.compare_digest(sig_header, expected_sig):
+            raise HTTPException(status_code=401, detail="Invalid or missing X-Hub-Signature-256 header")
+
     ct = (request.headers.get("content-type") or "").lower()
     raw_payload: Dict[str, Any] = {}
     multipart_attachments: List[Dict[str, Any]] = []
@@ -819,6 +832,14 @@ async def _handle_telegram_inbound(
     db: Session,
     client_id_hint: Optional[str] = None,
 ) -> Dict[str, Any]:
+    tg_secret = (settings.TELEGRAM_WEBHOOK_SECRET or "").strip()
+    if tg_secret:
+        import hmac as _hmac
+
+        provided_tg = (request.headers.get("x-telegram-bot-api-secret-token") or "").strip()
+        if not provided_tg or not _hmac.compare_digest(provided_tg, tg_secret):
+            raise HTTPException(status_code=401, detail="Invalid or missing X-Telegram-Bot-Api-Secret-Token header")
+
     from app.services.telegram_service import TelegramService
     from app.services.agentic_brain_service import AgenticBrainService
     tg = TelegramService()

@@ -160,6 +160,10 @@ class Settings(BaseSettings):
         default="s4-whatsapp-webhook-verify-2026",
         description="Default webhook verification token for Meta WhatsApp Cloud API",
     )
+    WHATSAPP_APP_SECRET: Optional[str] = Field(
+        default=None,
+        description="Meta App Secret for verifying X-Hub-Signature-256 on WhatsApp webhooks",
+    )
 
     # Telegram Bot Gateway
     TELEGRAM_BOT_TOKEN: Optional[str] = Field(
@@ -169,6 +173,10 @@ class Settings(BaseSettings):
     TELEGRAM_BOT_USERNAME: str = Field(
         default="S4AutomationsBot",
         description="Telegram Bot Username (e.g. S4AutomationsBot)",
+    )
+    TELEGRAM_WEBHOOK_SECRET: Optional[str] = Field(
+        default=None,
+        description="Secret token verified via X-Telegram-Bot-Api-Secret-Token on Telegram webhooks",
     )
 
     # Odoo ERP Integration Defaults

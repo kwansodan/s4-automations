@@ -48,17 +48,38 @@ class RateLimiter:
 # Dedicated rate limiter instances
 otp_request_limiter = RateLimiter(max_requests=5, window_seconds=300)  # max 5 OTP requests per 5 min
 otp_verify_limiter = RateLimiter(max_requests=10, window_seconds=300)  # max 10 verification attempts per 5 min
+login_rate_limiter = RateLimiter(max_requests=10, window_seconds=300)  # max 10 password login attempts per 5 min
+
+
+def _is_trusted_proxy_ip(ip_str: str) -> bool:
+    """Returns True only for loopback or private Docker/LAN reverse-proxy peer IPs."""
+    import ipaddress
+    try:
+        ip_obj = ipaddress.ip_address(ip_str.strip())
+        return ip_obj.is_loopback or ip_obj.is_private
+    except ValueError:
+        return False
 
 
 def get_client_ip(request: Request) -> str:
-    """Extracts client IP considering standard reverse proxy headers."""
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    real_ip = request.headers.get("x-real-ip")
-    if real_ip:
-        return real_ip.strip()
-    return request.client.host if request.client else "unknown"
+    """
+    Extracts client IP safely without trusting client-spoofed X-Forwarded-For leftmost hops.
+    Only trusts X-Real-IP / rightmost X-Forwarded-For hop when direct peer is a private/loopback proxy.
+    """
+    peer_ip = request.client.host if request.client else "unknown"
+    if _is_trusted_proxy_ip(peer_ip):
+        real_ip = request.headers.get("x-real-ip")
+        if real_ip and real_ip.strip():
+            return real_ip.strip()
+        forwarded = request.headers.get("x-forwarded-for")
+        if forwarded:
+            parts = [p.strip() for p in forwarded.split(",") if p.strip()]
+            for hop in reversed(parts):
+                if not _is_trusted_proxy_ip(hop):
+                    return hop
+            if parts:
+                return parts[-1]
+    return peer_ip
 
 
 def enforce_otp_request_rate_limit(request: Request):
@@ -83,6 +104,17 @@ def enforce_otp_verify_rate_limit(request: Request):
         )
 
 
+def enforce_login_rate_limit(request: Request):
+    """Enforces rate limiting on password login endpoints against credential stuffing."""
+    ip = get_client_ip(request)
+    if not login_rate_limiter.check(ip):
+        logger.warning(f"Rate limit exceeded for password login from IP: {ip}")
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many login attempts. Please wait a few minutes before trying again.",
+        )
+
+
 # -------------------------------------------------------------------------
 # Authentication & Authorization Dependencies
 # -------------------------------------------------------------------------
@@ -96,8 +128,8 @@ async def require_authenticated_user(request: Request) -> Dict[str, Any]:
     token = ""
     if auth_header.startswith("Bearer "):
         token = auth_header[7:].strip()
-    elif "access_token" in request.query_params:
-        # Allow access_token query param for direct downloads or SSE streams
+    elif request.method == "GET" and "access_token" in request.query_params:
+        # Allow access_token query param strictly for GET downloads or SSE streams
         token = request.query_params.get("access_token", "").strip()
 
     if not token:

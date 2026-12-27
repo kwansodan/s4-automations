@@ -176,3 +176,58 @@ async def test_spoofed_internal_sender_with_failed_spf_dmarc_is_downgraded():
             assert mock_brain.await_count == 1
             kwargs = mock_brain.call_args.kwargs
             assert kwargs["explicit_human_command"] is False
+
+
+def test_paystack_webhook_fails_closed_when_secret_unconfigured():
+    """Paystack webhook rejects requests with 401 when PAYSTACK_SECRET_KEY is not configured."""
+    from app.services.paystack_service import PaystackService
+
+    client = TestClient(app)
+    with patch.object(PaystackService, "get_secret_key", return_value=None):
+        res = client.post(
+            "/api/v1/billing/paystack-webhook",
+            json={"event": "charge.success", "data": {"reference": "ref_fake"}},
+        )
+        assert res.status_code == 401
+
+
+def test_whatsapp_and_telegram_webhooks_enforce_secrets_when_configured():
+    """WhatsApp X-Hub-Signature-256 and Telegram X-Telegram-Bot-Api-Secret-Token reject unauthenticated requests."""
+    client = TestClient(app)
+    with (
+        patch.object(settings, "WHATSAPP_APP_SECRET", "wa_sec_123"),
+        patch.object(settings, "TELEGRAM_WEBHOOK_SECRET", "tg_sec_456"),
+    ):
+        wa_res = client.post(
+            "/api/v1/agents/webhooks/whatsapp",
+            json={"entry": []},
+            headers={"X-Hub-Signature-256": "sha256=deadbeef"},
+        )
+        assert wa_res.status_code == 401
+
+        tg_res = client.post(
+            "/api/v1/agents/webhooks/telegram",
+            json={"update_id": 1},
+            headers={"X-Telegram-Bot-Api-Secret-Token": "wrong"},
+        )
+        assert tg_res.status_code == 401
+
+
+def test_x_forwarded_for_spoofing_cannot_bypass_login_rate_limiter():
+    """Spoofing leftmost X-Forwarded-For IP does not bypass login rate limiter."""
+    from app.api.deps import login_rate_limiter
+
+    login_rate_limiter._history.clear()
+    client = TestClient(app)
+    try:
+        statuses = []
+        for i in range(12):
+            res = client.post(
+                "/api/v1/auth/login",
+                json={"email": "nobody@example.com", "password": "wrong"},
+                headers={"X-Forwarded-For": f"203.0.113.{i + 1}"},
+            )
+            statuses.append(res.status_code)
+        assert 429 in statuses
+    finally:
+        login_rate_limiter._history.clear()

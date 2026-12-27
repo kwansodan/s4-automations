@@ -6,6 +6,7 @@ from app.services.auth_service import AuthService
 from app.services.audit_service import AuditService
 from app.api.deps import (
     require_authenticated_user,
+    enforce_login_rate_limit,
     enforce_otp_request_rate_limit,
     enforce_otp_verify_rate_limit,
 )
@@ -27,7 +28,11 @@ class LoginPayload(BaseModel):
     password: str = Field(..., description="Login password")
 
 
-@router.post("/login", summary="Direct Password Login")
+@router.post(
+    "/login",
+    summary="Direct Password Login",
+    dependencies=[Depends(enforce_login_rate_limit)],
+)
 async def login_with_password(payload: LoginPayload) -> Dict[str, Any]:
     """Authenticates Platform Super-Admin or user via email and password."""
     result = AuthService.login_with_password(payload.email, payload.password)
