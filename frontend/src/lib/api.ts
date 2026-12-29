@@ -980,11 +980,11 @@ export interface CatalogItem {
   accounting_ref_id?: string;
 }
 
-export async function fetchItemCatalog(clientId?: string, orgId?: string): Promise<CatalogItem[]> {
+export async function fetchItemCatalog(clientId?: string, zohoOrgId?: string): Promise<CatalogItem[]> {
   try {
     const params = new URLSearchParams();
     if (clientId) params.append('client_id', clientId);
-    if (orgId) params.append('organization_id', orgId);
+    if (zohoOrgId) params.append('zoho_org_id', zohoOrgId);
     const qStr = params.toString() ? `?${params.toString()}` : '';
     const res = await resilientFetch(`/api/v1/catalog${qStr}`, {
       headers: getAuthHeaders(),
@@ -1003,13 +1003,13 @@ export async function fetchItemCatalog(clientId?: string, orgId?: string): Promi
 
 export async function fetchClientCatalog(
   clientId?: string,
-  orgId?: string,
+  zohoOrgId?: string,
   forceRefresh: boolean = false
 ): Promise<{ items: CatalogItem[]; contacts: any[] }> {
   try {
     const params = new URLSearchParams();
     if (clientId) params.append('client_id', clientId);
-    if (orgId) params.append('organization_id', orgId);
+    if (zohoOrgId) params.append('zoho_org_id', zohoOrgId);
     if (forceRefresh) params.append('force_refresh', 'true');
     const qStr = params.toString() ? `?${params.toString()}` : '';
     const res = await resilientFetch(`/api/v1/catalog${qStr}`, {

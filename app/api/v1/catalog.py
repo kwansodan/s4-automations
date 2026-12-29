@@ -19,14 +19,16 @@ _catalog_cache_time: Dict[str, float] = {}
 async def get_zoho_catalog(
     client_id: Optional[str] = None,
     organization_id: Optional[str] = None,
+    zoho_org_id: Optional[str] = None,
     force_refresh: bool = False,
     current_user: Dict[str, Any] = Depends(require_authenticated_user),
 ) -> Dict[str, Any]:
     """Returns active item catalog and contacts scoped strictly to the specified ClientOrganization."""
     # Strict client-level isolation: never leak another client's or subscriber's global items
+    effective_org = zoho_org_id or organization_id
     if not client_id:
         return {
-            "organization_id": organization_id,
+            "organization_id": effective_org,
             "client_id": None,
             "contacts_count": 0,
             "items_count": 0,
@@ -34,7 +36,7 @@ async def get_zoho_catalog(
             "items": [],
         }
 
-    cache_key = f"{client_id}:{organization_id or 'default'}"
+    cache_key = f"{client_id}:{effective_org or 'default'}"
     now = time.time()
 
     client_obj = None
@@ -64,7 +66,6 @@ async def get_zoho_catalog(
     # Initialize client-scoped accounting service
     contacts = []
     items = []
-    effective_org = organization_id
 
     try:
         zoho = ZohoBooksService.from_client_id(client_id)

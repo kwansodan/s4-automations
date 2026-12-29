@@ -393,16 +393,14 @@ async def enforce_tenant_request_scope(
     query_params = request.query_params
 
     req_org = path_params.get("organization_id") or query_params.get("organization_id")
-    if req_org:
-        verify_org_access(current_user, req_org)
-
     req_client = path_params.get("client_id") or query_params.get("client_id")
     req_tx = path_params.get("tx_id")
 
+    authorized_client = None
     if (req_client and str(req_client).upper() != "ALL") or req_tx:
         with Session(get_engine()) as db:
             if req_client and str(req_client).upper() != "ALL":
-                verify_client_access(
+                authorized_client = verify_client_access(
                     db,
                     current_user,
                     str(req_client),
@@ -422,6 +420,15 @@ async def enforce_tenant_request_scope(
                             btx.client_id,
                             allow_missing_for_platform_admin=True,
                         )
+
+    if req_org:
+        is_authorized_catalog_zoho_org = (
+            request.url.path.endswith("/catalog")
+            and authorized_client is not None
+            and str(req_org).strip() == str(getattr(authorized_client, "zoho_org_id", "") or "").strip()
+        )
+        if not is_authorized_catalog_zoho_org:
+            verify_org_access(current_user, req_org)
 
     return current_user
 
