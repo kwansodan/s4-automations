@@ -361,3 +361,34 @@ def test_catalog_accepts_client_zoho_org_id_and_blocks_foreign_org():
     res_foreign_org = client.get(f"/api/v1/catalog?client_id={client_id}&organization_id=org_foreign_999", headers=headers)
     assert res_foreign_org.status_code == 403
 
+
+def test_ocr_spend_cap_fails_fast_without_retries():
+    """429 RESOURCE_EXHAUSTED monthly spending cap errors fail immediately without transient 503 backoff."""
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+    from app.services.ocr_service import (
+        AIModelUnavailableException,
+        GeminiOCRService,
+        is_billing_or_spend_cap_error,
+    )
+
+    spend_err = Exception(
+        "429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'Your project has exceeded its monthly spending cap.'}}"
+    )
+    assert is_billing_or_spend_cap_error(spend_err) is True
+
+    svc = GeminiOCRService()
+    svc.api_key = "test-key"
+    mock_client = MagicMock()
+    mock_client.models.generate_content.side_effect = spend_err
+
+    with patch("google.genai.Client", return_value=mock_client), patch(
+        "app.services.ocr_service.asyncio.sleep", new_callable=AsyncMock
+    ) as mock_sleep, patch("app.services.ocr_service.record_api_call_sync"):
+        with pytest.raises(AIModelUnavailableException, match="monthly spending cap"):
+            asyncio.run(svc.extract_slip_data(b"fake-bytes", "image/jpeg", "slip.jpg", "Test Client", []))
+
+    assert mock_client.models.generate_content.call_count == 1
+    assert mock_sleep.call_count == 0
+
+

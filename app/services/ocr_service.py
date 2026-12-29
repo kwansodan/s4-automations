@@ -41,6 +41,20 @@ class AIModelUnavailableException(RuntimeError):
     pass
 
 
+def is_billing_or_spend_cap_error(exc: Exception) -> bool:
+    """Checks whether an exception indicates a hard billing or monthly spending cap limit."""
+    err_str = str(exc).lower()
+    return any(
+        k in err_str
+        for k in [
+            "monthly spending cap",
+            "spending cap",
+            "project spend cap",
+            "billing",
+        ]
+    )
+
+
 def is_model_unavailable_error(exc: Exception) -> bool:
     """Checks whether an exception indicates AI model unavailability, capacity limits, or quota exhaustion."""
     if isinstance(exc, AIModelUnavailableException):
@@ -224,6 +238,22 @@ Return strictly valid JSON conforming to the schema.
 
             except Exception as genai_err:
                 last_error = genai_err
+                if is_billing_or_spend_cap_error(genai_err):
+                    logger.error(
+                        f"Primary AI OCR model '{m_name}' failed due to billing / monthly spending cap on '{file_name}': {genai_err}"
+                    )
+                    record_api_call_sync(
+                        service_name="gemini_vision",
+                        operation="ocr_slip_extraction_failed_spend_cap",
+                        client_id=client_name,
+                        units_consumed=1,
+                        is_success=False,
+                        error_message=str(genai_err),
+                    )
+                    raise AIModelUnavailableException(
+                        f"AI OCR model '{m_name}' cannot run: Google AI Studio monthly spending cap or billing limit exceeded. Update your project spend cap at https://aistudio.google.com/spend."
+                    ) from genai_err
+
                 if is_model_unavailable_error(genai_err):
                     if attempt < 4:
                         wait_sec = attempt * 3
