@@ -308,3 +308,56 @@ def test_sandbox_ocr_enforces_rate_limit():
         assert 429 in statuses
     finally:
         public_ai_limiter._history.clear()
+
+
+def test_catalog_accepts_client_zoho_org_id_and_blocks_foreign_org():
+    """Catalog allows the authorized client's zoho_org_id (via zoho_org_id or legacy organization_id) while blocking foreign orgs."""
+    from app.models.db_models import ClientOrganization, Organization, UserOrganizationMembership
+    from app.services.auth_service import AuthService
+
+    suffix = uuid.uuid4().hex[:6]
+    org_id = f"org_cat_{suffix}"
+    client_id = f"client_cat_{suffix}"
+    zoho_org_id = "928550250"
+    user_email = f"cat_admin_{suffix}@example.com"
+
+    with Session(get_engine()) as session:
+        session.add(
+            Organization(
+                id=org_id,
+                name=f"Catalog Test Org {suffix}",
+                org_type="ACCOUNTING_FIRM",
+                contact_email=user_email,
+            )
+        )
+        session.add(
+            ClientOrganization(
+                id=client_id,
+                name=f"Catalog Client {suffix}",
+                industry="Laundry",
+                organization_id=org_id,
+                zoho_org_id=zoho_org_id,
+            )
+        )
+        session.add(
+            UserOrganizationMembership(
+                user_email=user_email,
+                organization_id=org_id,
+                role="ADMIN",
+            )
+        )
+        session.commit()
+
+    token = AuthService._create_token(user_email, role="admin")
+    headers = {"Authorization": f"Bearer {token}"}
+    client = TestClient(app)
+
+    res_zoho_param = client.get(f"/api/v1/catalog?client_id={client_id}&zoho_org_id={zoho_org_id}", headers=headers)
+    assert res_zoho_param.status_code == 200
+
+    res_legacy_param = client.get(f"/api/v1/catalog?client_id={client_id}&organization_id={zoho_org_id}", headers=headers)
+    assert res_legacy_param.status_code == 200
+
+    res_foreign_org = client.get(f"/api/v1/catalog?client_id={client_id}&organization_id=org_foreign_999", headers=headers)
+    assert res_foreign_org.status_code == 403
+
