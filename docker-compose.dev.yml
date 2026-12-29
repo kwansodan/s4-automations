@@ -1,0 +1,78 @@
+services:
+  app-dev:
+    build: .
+    container_name: s4-backend-dev
+    restart: unless-stopped
+    expose:
+      - "8000"
+    env_file:
+      - .env
+    environment:
+      - PORT=8000
+      - ENVIRONMENT=staging
+      - PYTHONUNBUFFERED=1
+      - WEB_CONCURRENCY=${WEB_CONCURRENCY:-1}
+      - DATABASE_URL=${DATABASE_URL:-postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres-dev:5432/${POSTGRES_DB:-s4_automations_dev}}
+      - INNGEST_DEV_SERVER_URL=${INNGEST_DEV_SERVER_URL:-http://inngest-dev:8288}
+      - INNGEST_BASE_URL=${INNGEST_DEV_SERVER_URL:-http://inngest-dev:8288}
+      - INNGEST_DEV=1
+      - APP_BASE_URL=${APP_BASE_URL:-https://dev.service4gh.com}
+    depends_on:
+      postgres-dev:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    networks:
+      default:
+        aliases:
+          - app-dev
+          - s4-backend-dev
+      proxy:
+        aliases:
+          - s4-backend-dev
+
+  postgres-dev:
+    image: postgres:16-alpine
+    container_name: s4-postgres-dev
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-s4_automations_dev}
+    volumes:
+      - postgres_data_dev:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-s4_automations_dev}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - default
+
+  inngest-dev:
+    image: inngest/inngest:latest
+    container_name: s4-inngest-dev
+    restart: unless-stopped
+    ports:
+      - "${INNGEST_DEV_PORT:-8289}:8288"
+    command: inngest dev --host 0.0.0.0 -u http://app-dev:8000/api/inngest
+    depends_on:
+      app-dev:
+        condition: service_healthy
+    networks:
+      - default
+
+volumes:
+  postgres_data_dev:
+
+networks:
+  default:
+  proxy:
+    external: true
+    name: ${PROXY_NETWORK:-proxy}

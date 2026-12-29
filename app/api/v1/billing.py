@@ -8,7 +8,7 @@ from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select, func, desc, or_
 
-from app.api.deps import get_optional_user, verify_org_access, verify_client_access
+from app.api.deps import get_optional_user, require_authenticated_user, verify_org_access, verify_client_access
 from app.db.session import get_db_session
 from app.models.db_models import (
     Organization,
@@ -817,8 +817,8 @@ async def paystack_webhook(
     raw_body = await request.body()
 
     cfg_secret = PaystackService.get_secret_key()
-    if cfg_secret and not PaystackService.verify_webhook_signature(raw_body, x_paystack_signature):
-        logger.warning("Invalid Paystack webhook signature rejected.")
+    if not cfg_secret or not PaystackService.verify_webhook_signature(raw_body, x_paystack_signature):
+        logger.warning("Invalid or unconfigured Paystack webhook signature rejected.")
         raise HTTPException(status_code=401, detail="Invalid webhook signature")
 
     try:
@@ -842,6 +842,7 @@ async def paystack_webhook(
 async def verify_checkout_reference(
     reference: str,
     db: Session = Depends(get_db_session),
+    user: Dict[str, Any] = Depends(require_authenticated_user),
 ) -> Dict[str, Any]:
     """Validates checkout status and updates subscription state upon frontend redirect."""
     res = await PaystackService.verify_transaction(reference)
@@ -849,6 +850,12 @@ async def verify_checkout_reference(
         return {"status": "failed", "message": "Transaction verification failed."}
 
     data = res.get("data") or {}
+    meta = data.get("metadata") or {}
+    tx_org_id = str(meta.get("organization_id") or "").strip()
+    caller_org_id = str(user.get("organization_id") or "").strip()
+    if tx_org_id and not user.get("is_platform_admin") and caller_org_id and tx_org_id != caller_org_id:
+        raise HTTPException(status_code=403, detail="Checkout reference does not belong to your organization.")
+
     if data.get("status") == "success":
         result = PaystackService.process_successful_charge(db, data)
         return {"status": "success", "verified": True, "result": result}

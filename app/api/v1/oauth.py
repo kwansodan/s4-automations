@@ -26,11 +26,16 @@ logger = get_logger("oauth")
 router = APIRouter(prefix="/oauth", tags=["OAuth Authentication"])
 
 
+def _oauth_secret_bytes() -> bytes:
+    """Returns signing secret for OAuth state and ephemeral confirm tokens."""
+    return (settings.SECRET_KEY or settings.AUTH_SECRET_KEY).encode("utf-8")
+
+
 def generate_oauth_state(client_id: str) -> str:
     """Generates a secure HMAC-signed, expiring state token for OAuth CSRF protection."""
     timestamp = int(time.time())
     nonce = secrets.token_hex(8)
-    secret = (settings.SECRET_KEY or "s4-automations-oauth-secret-key").encode("utf-8")
+    secret = _oauth_secret_bytes()
     payload = f"{client_id}:{timestamp}:{nonce}"
     signature = hmac.new(secret, payload.encode("utf-8"), hashlib.sha256).hexdigest()
     raw_token = f"{payload}:{signature}"
@@ -40,8 +45,7 @@ def generate_oauth_state(client_id: str) -> str:
 def verify_oauth_state(state: str, max_age_seconds: int = 900) -> str:
     """
     Verifies the HMAC signature and timestamp of an OAuth state token.
-    Returns client_id if valid, or falls back to plain client_id if legacy state was passed.
-    Raises HTTPException(400) if signature is forged or token is expired.
+    Raises HTTPException(400) if signature is missing, malformed, forged, or expired.
     """
     if not state:
         raise HTTPException(status_code=400, detail="Missing OAuth state parameter.")
@@ -56,7 +60,7 @@ def verify_oauth_state(state: str, max_age_seconds: int = 900) -> str:
                     status_code=400,
                     detail="OAuth authorization session has expired. Please initiate connection again.",
                 )
-            secret = (settings.SECRET_KEY or "s4-automations-oauth-secret-key").encode("utf-8")
+            secret = _oauth_secret_bytes()
             payload = f"{client_id}:{timestamp}:{nonce}"
             expected_sig = hmac.new(secret, payload.encode("utf-8"), hashlib.sha256).hexdigest()
             if not hmac.compare_digest(expected_sig, signature):
@@ -69,14 +73,16 @@ def verify_oauth_state(state: str, max_age_seconds: int = 900) -> str:
         raise
     except Exception:
         pass
-    # Backward compatibility fallback for legacy plain client slug states
-    return state
+    raise HTTPException(
+        status_code=400,
+        detail="Invalid or unsigned OAuth state parameter (CSRF verification failed).",
+    )
 
 
 def generate_confirm_token(client_id: str, org_id: str) -> str:
     """Generates an ephemeral signed token allowing popup entity confirmation."""
     timestamp = int(time.time())
-    secret = (settings.SECRET_KEY or "s4-automations-oauth-secret-key").encode("utf-8")
+    secret = _oauth_secret_bytes()
     payload = f"{client_id}:{org_id}:{timestamp}"
     signature = hmac.new(secret, payload.encode("utf-8"), hashlib.sha256).hexdigest()
     raw_token = f"{payload}:{signature}"
@@ -97,7 +103,7 @@ def verify_confirm_token(token: Optional[str], client_id: str, org_id: str, max_
             timestamp = int(timestamp_str)
             if time.time() - timestamp > max_age_seconds:
                 return False
-            secret = (settings.SECRET_KEY or "s4-automations-oauth-secret-key").encode("utf-8")
+            secret = _oauth_secret_bytes()
             payload = f"{t_client}:{t_org}:{timestamp}"
             expected_sig = hmac.new(secret, payload.encode("utf-8"), hashlib.sha256).hexdigest()
             return hmac.compare_digest(expected_sig, signature)
@@ -107,21 +113,29 @@ def verify_confirm_token(token: Optional[str], client_id: str, org_id: str, max_
 
 
 def _resolve_base_url(request: Optional[Request]) -> str:
-    """Dynamically resolves external base URL handling reverse proxies."""
+    """Dynamically resolves external base URL, trusting forwarded headers only from local/private proxies and known hosts."""
+    fallback = (settings.APP_BASE_URL or "https://autapi.service4gh.com").rstrip("/")
     if not request:
-        return "https://autapi.service4gh.com"
-    forwarded_proto = request.headers.get("x-forwarded-proto")
-    forwarded_host = request.headers.get("x-forwarded-host")
-    if forwarded_proto and forwarded_host:
-        return f"{forwarded_proto}://{forwarded_host}"
-    host = request.headers.get("host")
-    if host:
-        proto = "https" if not ("localhost" in host or "127.0.0.1" in host) else "http"
+        return fallback
+    from urllib.parse import urlparse
+    from app.api.deps import _is_trusted_proxy_ip
+
+    allowed_hosts = {urlparse(u).netloc.lower() for u in settings.get_cors_origins() if u}
+    allowed_hosts.add(urlparse(fallback).netloc.lower())
+    allowed_hosts.update({"autapi.service4gh.com", "aut.service4gh.com", "aut-staging.service4gh.com", "localhost:8000", "127.0.0.1:8000"})
+
+    peer_ip = request.client.host if request.client else ""
+    if _is_trusted_proxy_ip(peer_ip):
+        forwarded_proto = (request.headers.get("x-forwarded-proto") or "https").split(",")[0].strip().lower()
+        forwarded_host = (request.headers.get("x-forwarded-host") or "").split(",")[0].strip().lower()
+        if forwarded_host and forwarded_host in allowed_hosts and forwarded_proto in ("http", "https"):
+            return f"{forwarded_proto}://{forwarded_host}"
+
+    host = (request.headers.get("host") or "").strip().lower()
+    if host and host in allowed_hosts:
+        proto = "http" if ("localhost" in host or "127.0.0.1" in host) else "https"
         return f"{proto}://{host}"
-    base_url = str(request.base_url).rstrip("/")
-    if "localhost" in base_url or "127.0.0.1" in base_url:
-        return "http://localhost:8000"
-    return base_url or "https://autapi.service4gh.com"
+    return fallback
 
 
 def get_zoho_redirect_uri(request: Optional[Request]) -> str:

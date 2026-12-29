@@ -160,6 +160,10 @@ class Settings(BaseSettings):
         default="s4-whatsapp-webhook-verify-2026",
         description="Default webhook verification token for Meta WhatsApp Cloud API",
     )
+    WHATSAPP_APP_SECRET: Optional[str] = Field(
+        default=None,
+        description="Meta App Secret for verifying X-Hub-Signature-256 on WhatsApp webhooks",
+    )
 
     # Telegram Bot Gateway
     TELEGRAM_BOT_TOKEN: Optional[str] = Field(
@@ -169,6 +173,10 @@ class Settings(BaseSettings):
     TELEGRAM_BOT_USERNAME: str = Field(
         default="S4AutomationsBot",
         description="Telegram Bot Username (e.g. S4AutomationsBot)",
+    )
+    TELEGRAM_WEBHOOK_SECRET: Optional[str] = Field(
+        default=None,
+        description="Secret token verified via X-Telegram-Bot-Api-Secret-Token on Telegram webhooks",
     )
 
     # Odoo ERP Integration Defaults
@@ -380,11 +388,10 @@ class Settings(BaseSettings):
 
 settings = Settings()
 
-if settings.ENVIRONMENT.lower() == "production":
-    if settings.AUTH_SECRET_KEY == "s4-bookkeeping-otp-secret-key-2026":
-        import warnings
-        warnings.warn(
-            "CRITICAL SECURITY ALERT: AUTH_SECRET_KEY is using the default development key in PRODUCTION! "
-            "Configure a strong random AUTH_SECRET_KEY in your hosting environment variables immediately.",
-            RuntimeWarning,
+if settings.ENVIRONMENT.lower() == "production" and not settings.MOCK_MODE:
+    _default_secret = "s4-bookkeeping-otp-secret-key-2026"
+    if settings.AUTH_SECRET_KEY == _default_secret or settings.SECRET_KEY == _default_secret:
+        raise RuntimeError(
+            "SECURITY ERROR: AUTH_SECRET_KEY / SECRET_KEY is using the default development key in PRODUCTION. "
+            "Configure strong random secrets in your environment variables before starting."
         )

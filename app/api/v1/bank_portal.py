@@ -64,11 +64,16 @@ class PortalOtpVerify(BaseModel):
 # Helper Authentication & Magic Link Engine for Client Portal
 # -------------------------------------------------------------------------
 
+def _sign_portal_payload(payload: str) -> str:
+    import hmac
+    return hmac.new(PORTAL_TOKEN_SECRET.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
+
+
 def generate_portal_token(client_id: str, client_name: str) -> str:
     """Generates a standard 7-day portal session token."""
     timestamp = int(time.time())
     payload = f"{client_id}:{client_name}:{timestamp}"
-    signature = hashlib.sha256(f"{payload}:{PORTAL_TOKEN_SECRET}".encode()).hexdigest()[:32]
+    signature = _sign_portal_payload(payload)
     return f"{payload}:{signature}"
 
 
@@ -77,7 +82,7 @@ def generate_magic_link_token(client_id: str, client_name: str, tx_id: Optional[
     timestamp = int(time.time())
     tx_part = str(tx_id) if tx_id is not None else "all"
     payload = f"magic:{client_id}:{client_name}:{tx_part}:{timestamp}"
-    signature = hashlib.sha256(f"{payload}:{PORTAL_TOKEN_SECRET}".encode()).hexdigest()[:32]
+    signature = _sign_portal_payload(payload)
     return f"{payload}:{signature}"
 
 
@@ -99,7 +104,7 @@ def validate_magic_link_token(token: str) -> Optional[Dict[str, Any]]:
         return None
 
     expected_payload = f"magic:{client_id}:{client_name}:{tx_part}:{timestamp}"
-    expected_sig = hashlib.sha256(f"{expected_payload}:{PORTAL_TOKEN_SECRET}".encode()).hexdigest()[:32]
+    expected_sig = _sign_portal_payload(expected_payload)
     if secrets.compare_digest(sig, expected_sig):
         return {
             "client_id": client_id,
@@ -125,7 +130,7 @@ def validate_portal_token(token: str) -> Optional[Dict[str, Any]]:
     if time.time() - timestamp > 7 * 86400:
         return None
 
-    expected_sig = hashlib.sha256(f"{client_id}:{client_name}:{timestamp}:{PORTAL_TOKEN_SECRET}".encode()).hexdigest()[:32]
+    expected_sig = _sign_portal_payload(f"{client_id}:{client_name}:{timestamp}")
     if secrets.compare_digest(sig, expected_sig):
         return {"client_id": client_id, "client_name": client_name}
     return None
@@ -135,8 +140,8 @@ async def get_portal_client(request: Request) -> Dict[str, Any]:
     auth_header = request.headers.get("Authorization", "")
     token = auth_header.replace("Bearer ", "").strip() if auth_header.startswith("Bearer ") else ""
     client = validate_portal_token(token)
-    if not client:
-        # Check if query parameter token was provided
+    if not client and request.method == "GET":
+        # Check if query parameter token was provided on GET requests only
         query_token = request.query_params.get("token")
         if query_token:
             client = validate_portal_token(query_token)
