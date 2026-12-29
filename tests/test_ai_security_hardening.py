@@ -2,7 +2,7 @@ import uuid
 from unittest.mock import AsyncMock, patch
 import pytest
 from fastapi.testclient import TestClient
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from app.config import settings
 from app.db.session import get_engine
@@ -231,3 +231,80 @@ def test_x_forwarded_for_spoofing_cannot_bypass_login_rate_limiter():
         assert 429 in statuses
     finally:
         login_rate_limiter._history.clear()
+
+
+def test_oauth_verify_state_rejects_plain_client_slug_bypass():
+    """verify_oauth_state rejects unsigned plain strings instead of falling back to returning state."""
+    from fastapi import HTTPException
+    from app.api.v1.oauth import generate_oauth_state, verify_oauth_state
+
+    valid_state = generate_oauth_state("paulux_salon_1")
+    assert verify_oauth_state(valid_state) == "paulux_salon_1"
+
+    with pytest.raises(HTTPException) as exc_info:
+        verify_oauth_state("paulux_salon_1")
+    assert exc_info.value.status_code == 400
+
+
+def test_instant_pilot_signup_blocks_existing_organization_takeover():
+    """Public instant-pilot-signup returns 409 and never grants ADMIN access to an existing organization."""
+    from app.models.db_models import Organization, UserOrganizationMembership
+    from app.api.deps import public_signup_limiter
+
+    public_signup_limiter._history.clear()
+    suffix = uuid.uuid4().hex[:6]
+    victim_org_name = f"Victim Corp {suffix}"
+    victim_org_id = f"org_victim_{suffix}"
+
+    with Session(get_engine()) as session:
+        session.add(
+            Organization(
+                id=victim_org_id,
+                name=victim_org_name,
+                org_type="INDIVIDUAL_BUSINESS",
+                contact_email=f"owner_{suffix}@victim.com",
+            )
+        )
+        session.commit()
+
+    client = TestClient(app)
+    try:
+        res = client.post(
+            "/api/v1/marketing/instant-pilot-signup",
+            json={
+                "full_name": "Mallory Attacker",
+                "email": f"attacker_{suffix}@evil.com",
+                "company_name": victim_org_name,
+                "phone_or_whatsapp": "+233200000000",
+                "accounting_firm": False,
+                "interested_agent": "f-ap",
+            },
+        )
+        assert res.status_code == 409
+
+        with Session(get_engine()) as session:
+            evil_mem = session.exec(
+                select(UserOrganizationMembership).where(
+                    UserOrganizationMembership.user_email == f"attacker_{suffix}@evil.com",
+                    UserOrganizationMembership.organization_id == victim_org_id,
+                )
+            ).first()
+            assert evil_mem is None
+    finally:
+        public_signup_limiter._history.clear()
+
+
+def test_sandbox_ocr_enforces_rate_limit():
+    """Public sandbox-ocr enforces per-IP rate limiting to prevent LLM wallet draining."""
+    from app.api.deps import public_ai_limiter
+
+    public_ai_limiter._history.clear()
+    client = TestClient(app)
+    try:
+        statuses = []
+        for _ in range(12):
+            res = client.post("/api/v1/marketing/sandbox-ocr", json={"sample_type": "wholesale_beverages"})
+            statuses.append(res.status_code)
+        assert 429 in statuses
+    finally:
+        public_ai_limiter._history.clear()

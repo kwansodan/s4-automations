@@ -45,11 +45,16 @@ async def lifespan(app: FastAPI):
     logger.info("Shutting down S4 Accounting Engine...")
 
 
+_is_prod = settings.ENVIRONMENT.lower() == "production" and not settings.MOCK_MODE
+
 app = FastAPI(
     title="S4 Automations - Multi-Client Accounting & Ingestion Engine",
     description="Automated daily OCR vision ingestion of physical handwritten control slips, Google Sheets review sync, and Zoho Books invoicing.",
     version="1.0.0",
     lifespan=lifespan,
+    docs_url=None if _is_prod else "/docs",
+    redoc_url=None if _is_prod else "/redoc",
+    openapi_url=None if _is_prod else "/openapi.json",
 )
 
 # Configure strict CORS for internal dashboards & verified client portals

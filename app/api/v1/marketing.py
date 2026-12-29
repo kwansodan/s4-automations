@@ -11,6 +11,7 @@ from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select, func, or_, desc
 
+from app.api.deps import enforce_public_ai_rate_limit, enforce_public_signup_rate_limit
 from app.config import settings
 from app.db.session import get_db_session
 from app.models.db_models import (
@@ -605,7 +606,11 @@ async def capture_public_lead(
 # Public Interactive OCR Sandbox & Instant Pilot Self-Serve Provisioning
 # -------------------------------------------------------------------------
 
-@public_router.post("/sandbox-ocr", summary="Public Interactive Vendor Bill OCR Sandbox")
+@public_router.post(
+    "/sandbox-ocr",
+    summary="Public Interactive Vendor Bill OCR Sandbox",
+    dependencies=[Depends(enforce_public_ai_rate_limit)],
+)
 async def run_public_sandbox_ocr(
     request: Request,
 ) -> Dict[str, Any]:
@@ -898,7 +903,11 @@ async def run_public_sandbox_ocr(
         }
 
 
-@public_router.post("/instant-pilot-signup", summary="Instant 14-Day Free Pilot Self-Serve Provisioning")
+@public_router.post(
+    "/instant-pilot-signup",
+    summary="Instant 14-Day Free Pilot Self-Serve Provisioning",
+    dependencies=[Depends(enforce_public_signup_rate_limit)],
+)
 async def instant_pilot_signup(
     payload: InstantPilotSignupRequest,
     db: Session = Depends(get_db_session),
@@ -915,8 +924,13 @@ async def instant_pilot_signup(
     target_agent = (payload.interested_agent or "f-ap").strip().lower()
     inbound_email = f"{target_agent}-{raw_slug}@agents.service4gh.com"
 
-    # 1. Check if organization exists by exact name
-    org = db.exec(select(Organization).where(Organization.name == effective_company)).first()
+    # 1. Check if organization exists by name (case-insensitive) and block unauthenticated takeover
+    org = db.exec(select(Organization).where(func.lower(Organization.name) == effective_company.lower())).first()
+    if org:
+        raise HTTPException(
+            status_code=409,
+            detail="An organization with this name is already registered. Please sign in or use a distinct workspace name.",
+        )
     if not org:
         org_id = f"org_{raw_slug}_{uuid.uuid4().hex[:6]}"
         org = Organization(

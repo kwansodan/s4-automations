@@ -52,6 +52,10 @@ def test_public_lead_capture_with_interested_agent():
 def test_instant_pilot_signup_with_agent_and_fallback_company():
     """Verify instant pilot signup generates inbound email based on interested_agent."""
     client = TestClient(app)
+    with Session(get_engine()) as db:
+        for existing_org in db.exec(select(Organization).where(Organization.name == "Kwesi Darko Enterprise")).all():
+            db.delete(existing_org)
+        db.commit()
     payload = {
         "full_name": "Kwesi Darko",
         "email": "kwesi.darko@darkogroup.com",

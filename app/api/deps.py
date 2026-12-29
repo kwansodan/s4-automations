@@ -115,6 +115,32 @@ def enforce_login_rate_limit(request: Request):
         )
 
 
+public_ai_limiter = RateLimiter(max_requests=10, window_seconds=600)
+public_signup_limiter = RateLimiter(max_requests=5, window_seconds=3600)
+
+
+def enforce_public_ai_rate_limit(request: Request):
+    """Prevents unauthenticated Gemini OCR wallet-draining on public sandbox endpoints."""
+    ip = get_client_ip(request)
+    if not public_ai_limiter.check(ip):
+        logger.warning(f"Public AI sandbox rate limit exceeded from IP: {ip}")
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many sandbox OCR requests. Please wait a few minutes before trying again.",
+        )
+
+
+def enforce_public_signup_rate_limit(request: Request):
+    """Prevents automated bot org-spam on public trial provisioning endpoints."""
+    ip = get_client_ip(request)
+    if not public_signup_limiter.check(ip):
+        logger.warning(f"Public signup rate limit exceeded from IP: {ip}")
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many signup requests from this IP. Please try again later.",
+        )
+
+
 # -------------------------------------------------------------------------
 # Authentication & Authorization Dependencies
 # -------------------------------------------------------------------------
